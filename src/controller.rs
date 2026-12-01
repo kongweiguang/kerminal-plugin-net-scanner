@@ -7,7 +7,10 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use tokio::{sync::Mutex, task::JoinHandle};
+use tokio::{
+    sync::{Mutex, mpsc},
+    task::JoinHandle,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -19,13 +22,14 @@ use crate::{
     error::AppError,
     l10n::{Key, Locale},
     lan::{
-        LanDevice, LocalSubnet, PrivateCidr, detect_private_subnets, scan_lan, validate_lan_timeout,
+        LanDevice, LanScanProgress, LocalSubnet, PrivateCidr, detect_private_subnets, scan_lan,
+        validate_lan_timeout,
     },
     port_spec::{PortPreset, format_endpoint, normalize_host, parse_port_spec, safe_browser_url},
-    scanner::{OpenPort, scan_ports, validate_port_timeout},
+    scanner::{OpenPort, PortScanProgress, scan_ports, validate_port_timeout},
 };
 
-/// 用于向所有已打开视图实例推送增量补丁的异步广播回调类型。
+/// 用于向所有已打开视图实例按 FIFO 顺序推送增量补丁的广播回调类型。
 pub type PatchEmitter = Arc<dyn Fn(Value) + Send + Sync>;
 
 /// 正在运行的后台任务句柄与取消令牌。
@@ -36,6 +40,8 @@ struct RunningTask {
 
 /// 端口扫描页签内存状态。
 pub struct PortsState {
+    /// 单调递增运行代次，用于丢弃任何迟到或已被停止/替换的后台任务补丁。
+    pub run_id: u64,
     pub host: String,
     pub preset: String,
     pub expr: String,
@@ -56,6 +62,7 @@ pub struct PortsState {
 impl Default for PortsState {
     fn default() -> Self {
         Self {
+            run_id: 0,
             host: "127.0.0.1".to_owned(),
             preset: "common".to_owned(),
             expr: "22,80,443,8080".to_owned(),
@@ -77,6 +84,8 @@ impl Default for PortsState {
 
 /// 局域网发现页签内存状态。
 pub struct LanState {
+    /// 单调递增运行代次，防止旧探测任务覆盖最新结果或停止态。
+    pub run_id: u64,
     pub subnets: Vec<LocalSubnet>,
     pub selected_subnet: String,
     pub custom_cidr: String,
@@ -106,6 +115,7 @@ impl LanState {
             .map(|s| s.cidr.clone())
             .unwrap_or_else(|| "192.168.1.0/24".to_owned());
         Self {
+            run_id: 0,
             subnets,
             selected_subnet,
             custom_cidr,
@@ -145,6 +155,8 @@ impl LanState {
 
 /// 网络诊断页签内存状态。
 pub struct DiagState {
+    /// 单调递增运行代次，防止取消或重跑后旧诊断结果覆盖当前状态。
+    pub run_id: u64,
     pub target: String,
     pub port_text: String,
     pub check_tls: bool,
@@ -155,6 +167,7 @@ pub struct DiagState {
 impl Default for DiagState {
     fn default() -> Self {
         Self {
+            run_id: 0,
             target: String::new(),
             port_text: String::new(),
             check_tls: true,
@@ -345,6 +358,8 @@ impl Controller {
         };
         let probe_banner = ports.probe_banner;
 
+        ports.run_id = ports.run_id.wrapping_add(1);
+        let expected_run_id = ports.run_id;
         ports.scanning = true;
         ports.completed = 0;
         ports.total = port_list.len();
@@ -363,91 +378,91 @@ impl Controller {
         let task_cancel = cancel.clone();
         let controller = Arc::clone(self);
         let handle = tokio::spawn(async move {
-            let last_emit = Arc::new(std::sync::Mutex::new(
-                Instant::now()
-                    .checked_sub(STREAM_THROTTLE_INTERVAL)
-                    .unwrap_or_else(Instant::now),
-            ));
-            let progress_ctrl = Arc::clone(&controller);
-            let progress_last = Arc::clone(&last_emit);
+            // 使用单消费者 FIFO 通道顺序消费进度，保证全部进度补丁在终态补丁之前发出，
+            // 绝不会出现乱序 `ports_scanning: true` 覆盖终态或停止态。
+            let (prog_tx, mut prog_rx) = mpsc::unbounded_channel::<PortScanProgress>();
+            let scan_handle = tokio::spawn(async move {
+                scan_ports(
+                    &host,
+                    port_list,
+                    timeout,
+                    probe_banner,
+                    task_cancel,
+                    move |progress| {
+                        let _ = prog_tx.send(progress);
+                    },
+                )
+                .await
+            });
 
-            let result = scan_ports(
-                &host,
-                port_list,
-                timeout,
-                probe_banner,
-                task_cancel,
-                move |progress| {
-                    // 在非阻塞同步回调中更新状态并按 >= 120ms 节流派发视图增量补丁。
-                    let ctrl = Arc::clone(&progress_ctrl);
-                    let last = Arc::clone(&progress_last);
-                    let should_emit = match last.lock() {
-                        Ok(mut guard) => {
-                            if progress.discovered.is_some()
-                                || guard.elapsed() >= STREAM_THROTTLE_INTERVAL
-                            {
-                                *guard = Instant::now();
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        Err(_) => false,
-                    };
-                    tokio::spawn(async move {
-                        let patch = {
-                            let mut st = ctrl.ports.lock().await;
-                            if !st.scanning {
-                                return;
-                            }
-                            if progress.completed > st.completed {
-                                st.completed = progress.completed;
-                            }
-                            if let Some(open) = progress.discovered
-                                && !st.open_ports.iter().any(|p| p.port == open.port)
-                            {
-                                st.open_ports.push(open);
-                                st.open_ports.sort_by_key(|p| p.port);
-                            }
-                            if should_emit {
-                                Some(ports_display_patch(&st, locale))
-                            } else {
-                                None
-                            }
-                        };
-                        if let Some(patch) = patch {
-                            ctrl.emit(patch).await;
-                        }
-                    });
-                },
-            )
-            .await;
+            let mut last_emit = Instant::now()
+                .checked_sub(STREAM_THROTTLE_INTERVAL)
+                .unwrap_or_else(Instant::now);
 
-            let final_patch = match result {
-                Ok(report) => {
+            while let Some(progress) = prog_rx.recv().await {
+                let patch = {
                     let mut st = controller.ports.lock().await;
-                    st.scanning = false;
-                    st.completed = report.completed_ports;
-                    st.total = report.scanned_ports;
-                    st.elapsed_ms = Some(report.elapsed_ms);
-                    st.cancelled = report.cancelled;
-                    st.open_ports = report.open_ports;
-                    let total = st.open_ports.len();
-                    clamp_page(&mut st.page, total);
-                    with_cleared_error(ports_display_patch(&st, locale))
-                }
-                Err(err) => {
-                    let mut st = controller.ports.lock().await;
-                    st.scanning = false;
-                    st.cancelled = err == AppError::Cancelled;
-                    let mut patch = ports_display_patch(&st, locale);
-                    if err != AppError::Cancelled
-                        && let Some(obj) = patch.as_object_mut()
-                    {
-                        obj.insert("error".into(), Value::String(err.localized_message(locale)));
-                        obj.insert("show_error".into(), Value::Bool(true));
+                    if st.run_id != expected_run_id || !st.scanning {
+                        continue;
                     }
-                    patch
+                    if progress.completed > st.completed {
+                        st.completed = progress.completed;
+                    }
+                    let discovered = progress.discovered.is_some();
+                    if let Some(open) = progress.discovered
+                        && !st.open_ports.iter().any(|p| p.port == open.port)
+                    {
+                        st.open_ports.push(open);
+                        st.open_ports.sort_by_key(|p| p.port);
+                    }
+                    if discovered || last_emit.elapsed() >= STREAM_THROTTLE_INTERVAL {
+                        last_emit = Instant::now();
+                        Some(ports_display_patch(&st, locale))
+                    } else {
+                        None
+                    }
+                };
+                if let Some(patch) = patch {
+                    controller.emit(patch).await;
+                }
+            }
+
+            let Ok(result) = scan_handle.await else {
+                return;
+            };
+
+            let final_patch = {
+                let mut st = controller.ports.lock().await;
+                if st.run_id != expected_run_id {
+                    return;
+                }
+                match result {
+                    Ok(report) => {
+                        st.scanning = false;
+                        st.completed = report.completed_ports;
+                        st.total = report.scanned_ports;
+                        st.elapsed_ms = Some(report.elapsed_ms);
+                        st.cancelled = report.cancelled;
+                        st.open_ports = report.open_ports;
+                        let total = st.open_ports.len();
+                        clamp_page(&mut st.page, total);
+                        with_cleared_error(ports_display_patch(&st, locale))
+                    }
+                    Err(err) => {
+                        st.scanning = false;
+                        st.cancelled = err == AppError::Cancelled;
+                        let mut patch = ports_display_patch(&st, locale);
+                        if err != AppError::Cancelled
+                            && let Some(obj) = patch.as_object_mut()
+                        {
+                            obj.insert(
+                                "error".into(),
+                                Value::String(err.localized_message(locale)),
+                            );
+                            obj.insert("show_error".into(), Value::Bool(true));
+                        }
+                        patch
+                    }
                 }
             };
             controller.emit(final_patch).await;
@@ -465,15 +480,19 @@ impl Controller {
         Ok(initial_patch)
     }
 
-    /// 停止正在运行的端口扫描任务并立即反馈已停止状态。
+    /// 停止正在运行的端口扫描任务：先递增 `run_id` 使在途补丁失效，再取消并回收后台任务。
     pub async fn stop_ports_scan(&self, locale: Locale) -> Value {
+        {
+            let mut ports = self.ports.lock().await;
+            ports.run_id = ports.run_id.wrapping_add(1);
+            ports.scanning = false;
+            ports.cancelled = true;
+        }
         if let Some(task) = self.ports_task.lock().await.take() {
             task.cancel.cancel();
             let _ = tokio::time::timeout(Duration::from_millis(800), task.handle).await;
         }
-        let mut ports = self.ports.lock().await;
-        ports.scanning = false;
-        ports.cancelled = true;
+        let ports = self.ports.lock().await;
         with_cleared_error(ports_display_patch(&ports, locale))
     }
 
@@ -514,6 +533,8 @@ impl Controller {
         let timeout = validate_lan_timeout(lan.timeout_ms)?;
         let total_hosts = cidr.host_ips().len();
 
+        lan.run_id = lan.run_id.wrapping_add(1);
+        let expected_run_id = lan.run_id;
         lan.scanning = true;
         lan.completed = 0;
         lan.total = total_hosts;
@@ -532,87 +553,87 @@ impl Controller {
         let task_cancel = cancel.clone();
         let controller = Arc::clone(self);
         let handle = tokio::spawn(async move {
-            let last_emit = Arc::new(std::sync::Mutex::new(
-                Instant::now()
-                    .checked_sub(STREAM_THROTTLE_INTERVAL)
-                    .unwrap_or_else(Instant::now),
-            ));
-            let progress_ctrl = Arc::clone(&controller);
-            let progress_last = Arc::clone(&last_emit);
+            // 与端口扫描一致，经由单消费者 FIFO 通道顺序处理进度，杜绝乱序回写 `lan_scanning: true`。
+            let (prog_tx, mut prog_rx) = mpsc::unbounded_channel::<LanScanProgress>();
+            let scan_handle = tokio::spawn(async move {
+                scan_lan(cidr, timeout, task_cancel, move |progress| {
+                    let _ = prog_tx.send(progress);
+                })
+                .await
+            });
 
-            let result = scan_lan(cidr, timeout, task_cancel, move |progress| {
-                let ctrl = Arc::clone(&progress_ctrl);
-                let last = Arc::clone(&progress_last);
-                let should_emit = match last.lock() {
-                    Ok(mut guard) => {
-                        if progress.discovered.is_some()
-                            || guard.elapsed() >= STREAM_THROTTLE_INTERVAL
-                        {
-                            *guard = Instant::now();
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    Err(_) => false,
-                };
-                tokio::spawn(async move {
-                    let patch = {
-                        let mut st = ctrl.lan.lock().await;
-                        if !st.scanning {
-                            return;
-                        }
-                        if progress.completed > st.completed {
-                            st.completed = progress.completed;
-                        }
-                        if let Some(dev) = progress.discovered
-                            && !st.devices.iter().any(|d| d.ip == dev.ip)
-                        {
-                            st.devices.push(dev);
-                            st.devices.sort_by_key(|d| {
-                                d.ip.parse::<std::net::Ipv4Addr>()
-                                    .map(u32::from)
-                                    .unwrap_or(u32::MAX)
-                            });
-                        }
-                        if should_emit {
-                            Some(lan_display_patch(&st, locale))
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(patch) = patch {
-                        ctrl.emit(patch).await;
-                    }
-                });
-            })
-            .await;
+            let mut last_emit = Instant::now()
+                .checked_sub(STREAM_THROTTLE_INTERVAL)
+                .unwrap_or_else(Instant::now);
 
-            let final_patch = match result {
-                Ok(report) => {
+            while let Some(progress) = prog_rx.recv().await {
+                let patch = {
                     let mut st = controller.lan.lock().await;
-                    st.scanning = false;
-                    st.completed = report.completed_hosts;
-                    st.total = report.scanned_hosts;
-                    st.elapsed_ms = Some(report.elapsed_ms);
-                    st.cancelled = report.cancelled;
-                    st.devices = report.devices;
-                    let total = st.devices.len();
-                    clamp_page(&mut st.page, total);
-                    with_cleared_error(lan_display_patch(&st, locale))
-                }
-                Err(err) => {
-                    let mut st = controller.lan.lock().await;
-                    st.scanning = false;
-                    st.cancelled = err == AppError::Cancelled;
-                    let mut patch = lan_display_patch(&st, locale);
-                    if err != AppError::Cancelled
-                        && let Some(obj) = patch.as_object_mut()
+                    if st.run_id != expected_run_id || !st.scanning {
+                        continue;
+                    }
+                    if progress.completed > st.completed {
+                        st.completed = progress.completed;
+                    }
+                    let discovered = progress.discovered.is_some();
+                    if let Some(dev) = progress.discovered
+                        && !st.devices.iter().any(|d| d.ip == dev.ip)
                     {
-                        obj.insert("error".into(), Value::String(err.localized_message(locale)));
-                        obj.insert("show_error".into(), Value::Bool(true));
+                        st.devices.push(dev);
+                        st.devices.sort_by_key(|d| {
+                            d.ip.parse::<std::net::Ipv4Addr>()
+                                .map(u32::from)
+                                .unwrap_or(u32::MAX)
+                        });
                     }
-                    patch
+                    if discovered || last_emit.elapsed() >= STREAM_THROTTLE_INTERVAL {
+                        last_emit = Instant::now();
+                        Some(lan_display_patch(&st, locale))
+                    } else {
+                        None
+                    }
+                };
+                if let Some(patch) = patch {
+                    controller.emit(patch).await;
+                }
+            }
+
+            let Ok(result) = scan_handle.await else {
+                return;
+            };
+
+            let final_patch = {
+                let mut st = controller.lan.lock().await;
+                if st.run_id != expected_run_id {
+                    return;
+                }
+                match result {
+                    Ok(report) => {
+                        st.scanning = false;
+                        st.completed = report.completed_hosts;
+                        st.total = report.scanned_hosts;
+                        st.elapsed_ms = Some(report.elapsed_ms);
+                        st.cancelled = report.cancelled;
+                        st.devices = report.devices;
+                        let total = st.devices.len();
+                        clamp_page(&mut st.page, total);
+                        with_cleared_error(lan_display_patch(&st, locale))
+                    }
+                    Err(err) => {
+                        st.scanning = false;
+                        st.cancelled = err == AppError::Cancelled;
+                        let mut patch = lan_display_patch(&st, locale);
+                        if err != AppError::Cancelled
+                            && let Some(obj) = patch.as_object_mut()
+                        {
+                            obj.insert(
+                                "error".into(),
+                                Value::String(err.localized_message(locale)),
+                            );
+                            obj.insert("show_error".into(), Value::Bool(true));
+                        }
+                        patch
+                    }
                 }
             };
             controller.emit(final_patch).await;
@@ -630,26 +651,29 @@ impl Controller {
         Ok(initial_patch)
     }
 
-    /// 停止正在运行的局域网发现任务。
+    /// 停止正在运行的局域网发现任务：先递增 `run_id` 使在途补丁失效，再取消并回收后台任务。
     pub async fn stop_lan_scan(&self, locale: Locale) -> Value {
+        {
+            let mut lan = self.lan.lock().await;
+            lan.run_id = lan.run_id.wrapping_add(1);
+            lan.scanning = false;
+            lan.cancelled = true;
+        }
         if let Some(task) = self.lan_task.lock().await.take() {
             task.cancel.cancel();
             let _ = tokio::time::timeout(Duration::from_millis(800), task.handle).await;
         }
-        let mut lan = self.lan.lock().await;
-        lan.scanning = false;
-        lan.cancelled = true;
+        let lan = self.lan.lock().await;
         with_cleared_error(lan_display_patch(&lan, locale))
     }
 
-    /// 执行主机诊断任务（支持异步后台执行或直接同步等待，便于 UI 与测试均及时呈现结果）。
-    pub async fn run_diagnose(
+    /// 启动后台主机诊断任务，立即返回 `diag_running: true` 使停止按钮可见，完成后经有序广播通道回写结果。
+    pub async fn start_diagnose(
         self: &Arc<Self>,
         payload: &Value,
         locale: Locale,
-        cancel: CancellationToken,
     ) -> Result<Value, AppError> {
-        let (target, port_override, check_tls) = {
+        let (target, port_override, check_tls, expected_run_id, initial_patch) = {
             let mut diag = self.diag.lock().await;
             if diag.running {
                 return Err(AppError::ScanAlreadyRunning);
@@ -681,37 +705,97 @@ impl Controller {
             };
             // 先预校验目标，避免无效目标进入 running 状态闪烁。
             crate::diag::parse_diagnose_target(&diag.target, port_override, Some(diag.check_tls))?;
+            diag.run_id = diag.run_id.wrapping_add(1);
+            let run_id = diag.run_id;
             diag.running = true;
-            (diag.target.clone(), port_override, diag.check_tls)
+            let patch = with_cleared_error(diag_display_patch(&diag, locale));
+            (
+                diag.target.clone(),
+                port_override,
+                diag.check_tls,
+                run_id,
+                patch,
+            )
         };
 
-        let task_cancel = CancellationToken::new();
-        let combined_cancel = task_cancel.clone();
-        // 如果宿主取消本次 RPC 请求，联动取消诊断探测。
-        let relay = tokio::spawn({
-            let child = combined_cancel.clone();
-            async move {
-                cancel.cancelled().await;
-                child.cancel();
-            }
+        let cancel = CancellationToken::new();
+        let task_cancel = cancel.clone();
+        let controller = Arc::clone(self);
+        let handle = tokio::spawn(async move {
+            let result = diagnose_host(&target, port_override, Some(check_tls), task_cancel).await;
+            let final_patch = {
+                let mut diag = controller.diag.lock().await;
+                if diag.run_id != expected_run_id {
+                    return;
+                }
+                diag.running = false;
+                match result {
+                    Ok(report) => {
+                        diag.report = Some(report);
+                        with_cleared_error(diag_display_patch(&diag, locale))
+                    }
+                    Err(err) => {
+                        let mut patch = diag_display_patch(&diag, locale);
+                        if err != AppError::Cancelled
+                            && let Some(obj) = patch.as_object_mut()
+                        {
+                            obj.insert(
+                                "error".into(),
+                                Value::String(err.localized_message(locale)),
+                            );
+                            obj.insert("show_error".into(), Value::Bool(true));
+                        }
+                        patch
+                    }
+                }
+            };
+            controller.emit(final_patch).await;
         });
 
-        let result = diagnose_host(&target, port_override, Some(check_tls), combined_cancel).await;
-        relay.abort();
-
-        let mut diag = self.diag.lock().await;
-        diag.running = false;
-        match result {
-            Ok(report) => {
-                diag.report = Some(report);
-                Ok(with_cleared_error(diag_display_patch(&diag, locale)))
-            }
-            Err(err) => Err(err),
+        let prev = self
+            .diag_task
+            .lock()
+            .await
+            .replace(RunningTask { cancel, handle });
+        if let Some(old) = prev {
+            old.cancel.cancel();
+            let _ = old.handle.await;
         }
+        Ok(initial_patch)
     }
 
-    /// 进程退出时取消全部运行中的后台扫描任务，并在宽限期内等待任务完整释放。
+    /// 停止正在运行的网络诊断任务：递增 `run_id`、取消后台探测并清除忙碌状态。
+    pub async fn stop_diagnose(&self, locale: Locale) -> Value {
+        {
+            let mut diag = self.diag.lock().await;
+            diag.run_id = diag.run_id.wrapping_add(1);
+            diag.running = false;
+        }
+        if let Some(task) = self.diag_task.lock().await.take() {
+            task.cancel.cancel();
+            let _ = tokio::time::timeout(Duration::from_millis(800), task.handle).await;
+        }
+        let diag = self.diag.lock().await;
+        with_cleared_error(diag_display_patch(&diag, locale))
+    }
+
+    /// 进程退出时递增所有代次、取消全部后台任务并关闭广播器通道，在宽限期内等待回收。
     pub async fn shutdown(&self) -> bool {
+        {
+            let mut ports = self.ports.lock().await;
+            ports.run_id = ports.run_id.wrapping_add(1);
+            ports.scanning = false;
+        }
+        {
+            let mut lan = self.lan.lock().await;
+            lan.run_id = lan.run_id.wrapping_add(1);
+            lan.scanning = false;
+        }
+        {
+            let mut diag = self.diag.lock().await;
+            diag.run_id = diag.run_id.wrapping_add(1);
+            diag.running = false;
+        }
         let mut tasks = Vec::new();
         if let Some(task) = self.ports_task.lock().await.take() {
             tasks.push(task);
@@ -731,6 +815,8 @@ impl Controller {
             }
         })
         .await;
+        // 释放广播发送端，使 ViewRegistry 的单消费广播任务自然结束。
+        *self.emitter.lock().await = None;
         joined.is_ok()
     }
 }

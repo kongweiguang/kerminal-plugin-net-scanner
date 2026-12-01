@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use kerminal_plugin_sdk::{Context, Error, Result};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -24,6 +24,8 @@ pub struct ViewRegistry {
     controller: Arc<Controller>,
     instances: Mutex<Vec<String>>,
     context: Mutex<Option<Context>>,
+    /// 单消费者有序广播通道初始化守卫，确保全生命周期仅启动一个顺序消费任务。
+    broadcaster_started: Mutex<bool>,
 }
 
 impl ViewRegistry {
@@ -33,25 +35,37 @@ impl ViewRegistry {
             controller,
             instances: Mutex::new(Vec::new()),
             context: Mutex::new(None),
+            broadcaster_started: Mutex::new(false),
         })
     }
 
-    /// 绑定控制器的流式广播器，使后台扫描进度自动通知全部已打开窗口。
+    /// 绑定控制器的有序流式广播器（仅初始化一次）：
+    /// 所有后台补丁经由单一 FIFO `mpsc::UnboundedSender<Value>` 排队并由唯一任务顺序发送，
+    /// 从根因上杜绝并发 `tokio::spawn` 导致进度补丁反超终态补丁。
     pub async fn attach_emitter(self: &Arc<Self>) {
+        let mut started = self.broadcaster_started.lock().await;
+        if *started {
+            return;
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
         let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while let Some(patch) = rx.recv().await {
+                let Some(registry) = weak.upgrade() else {
+                    break;
+                };
+                registry.broadcast_all(patch).await;
+            }
+        });
         self.controller
             .set_emitter(Arc::new(move |patch| {
-                let Some(registry) = weak.upgrade() else {
-                    return;
-                };
-                tokio::spawn(async move {
-                    registry.broadcast_all(patch).await;
-                });
+                let _ = tx.send(patch);
             }))
             .await;
+        *started = true;
     }
 
-    /// `view.open`：校验视图 ID、登记实例、恢复非敏感草稿并返回完整初始数据。
+    /// `view.open`：校验视图 ID、登记实例、空闲时刷新活跃私网网卡、恢复非敏感草稿并返回完整初始数据。
     pub async fn open(
         self: &Arc<Self>,
         context: &Context,
@@ -78,6 +92,14 @@ impl ViewRegistry {
             }
         }
         self.attach_emitter().await;
+
+        // 切换 Wi-Fi / 有线网卡后再打开面板时，立即同步最新私网网段（仅在未扫描时刷新，避免扰动进行中探测）。
+        {
+            let mut lan = self.controller.lan.lock().await;
+            if !lan.scanning {
+                lan.refresh_subnets();
+            }
+        }
 
         if let Some(state) = params.get("state") {
             self.controller.restore_state(state).await;
@@ -366,9 +388,13 @@ impl ViewRegistry {
             "diag-run" => {
                 let patch = self
                     .controller
-                    .run_diagnose(payload, locale, cancel)
+                    .start_diagnose(payload, locale)
                     .await
                     .map_err(ActionError::App)?;
+                Ok((patch, true))
+            }
+            "diag-stop" => {
+                let patch = self.controller.stop_diagnose(locale).await;
                 Ok((patch, true))
             }
 

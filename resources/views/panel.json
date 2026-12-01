@@ -549,6 +549,14 @@
                             "variant": "primary",
                             "busy": "$diag_running",
                             "requires_text": "$diag_target"
+                          },
+                          {
+                            "type": "button",
+                            "action": "diag-stop",
+                            "label": "%action.stop%",
+                            "icon": "circle-stop",
+                            "variant": "secondary",
+                            "visible": "$diag_running"
                           }
                         ]
                       }
