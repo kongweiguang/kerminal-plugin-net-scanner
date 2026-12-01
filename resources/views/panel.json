@@ -1,0 +1,715 @@
+{
+  "schema": 1,
+  "data": {
+    "error": null,
+    "show_error": false,
+
+    "ports_host": "127.0.0.1",
+    "ports_preset": "common",
+    "ports_is_custom": false,
+    "ports_expr": "22,80,443,8080",
+    "ports_timeout_ms": "600",
+    "ports_probe_banner": true,
+    "ports_scanning": false,
+    "ports_progress": 0,
+    "ports_has_activity": false,
+    "ports_summary": "",
+    "ports_has_results": false,
+    "ports_items": [],
+    "ports_selected_key": "",
+    "ports_copied_key": "",
+    "ports_has_pages": false,
+    "ports_can_prev": false,
+    "ports_can_next": false,
+    "ports_page_label": "",
+    "ports_has_selection": false,
+    "ports_sel_endpoint": "",
+    "ports_sel_service": "",
+    "ports_sel_latency": "",
+    "ports_sel_banner": "",
+    "ports_sel_has_banner": false,
+    "ports_sel_can_open_browser": false,
+
+    "lan_selected_subnet": "",
+    "lan_subnet_options": [],
+    "lan_is_custom": false,
+    "lan_custom_cidr": "192.168.1.0/24",
+    "lan_timeout_ms": "400",
+    "lan_scanning": false,
+    "lan_can_refresh": true,
+    "lan_progress": 0,
+    "lan_has_activity": false,
+    "lan_summary": "",
+    "lan_has_results": false,
+    "lan_items": [],
+    "lan_selected_ip": "",
+    "lan_copied_ip": "",
+    "lan_has_pages": false,
+    "lan_can_prev": false,
+    "lan_can_next": false,
+    "lan_page_label": "",
+    "lan_has_selection": false,
+    "lan_sel_ip": "",
+    "lan_sel_mac": "",
+    "lan_sel_hostname": "",
+    "lan_sel_latency": "",
+    "lan_sel_ports": "",
+
+    "diag_target": "",
+    "diag_port": "",
+    "diag_check_tls": true,
+    "diag_running": false,
+    "diag_has_result": false,
+    "diag_host": "",
+    "diag_ipv4": "",
+    "diag_ipv6": "",
+    "diag_has_ipv6": false,
+    "diag_dns_ms": "",
+    "diag_endpoint": "",
+    "diag_rtt_summary": "",
+    "diag_loss": "",
+    "diag_has_tls": false,
+    "diag_tls_badge": "",
+    "diag_tls_ok": false,
+    "diag_tls_warn": false,
+    "diag_tls_danger": false,
+    "diag_tls_subject": "",
+    "diag_tls_san": "",
+    "diag_tls_has_san": false,
+    "diag_tls_issuer": "",
+    "diag_tls_not_before": "",
+    "diag_tls_not_after": "",
+    "diag_tls_days": "",
+    "diag_tls_error": "",
+    "diag_tls_has_error": false
+  },
+  "root": {
+    "type": "scroll",
+    "appearance": "inset",
+    "action_error": "$error",
+    "child": {
+      "type": "stack",
+      "gap": "lg",
+      "children": [
+        {
+          "type": "row",
+          "appearance": "header",
+          "gap": "sm",
+          "children": [
+            {
+              "type": "text",
+              "appearance": "title",
+              "text": "%tool.title%"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "appearance": "value",
+          "text": "$error",
+          "tone": "danger",
+          "visible": "$show_error"
+        },
+        {
+          "type": "tabs",
+          "tabs": [
+            {
+              "id": "ports",
+              "title": "%tab.ports%",
+              "content": {
+                "type": "stack",
+                "gap": "lg",
+                "children": [
+                  {
+                    "type": "section",
+                    "title": "",
+                    "appearance": "grouped",
+                    "gap": "md",
+                    "children": [
+                      {
+                        "type": "input",
+                        "bind": "ports_host",
+                        "label": "%ports.host%",
+                        "placeholder": "%ports.host.placeholder%",
+                        "on_submit": "ports-start"
+                      },
+                      {
+                        "type": "select",
+                        "bind": "ports_preset",
+                        "label": "%ports.preset%",
+                        "on_change": "ports-select-preset",
+                        "options": [
+                          { "label": "%ports.preset.common%", "value": "common" },
+                          { "label": "%ports.preset.web%", "value": "web" },
+                          { "label": "%ports.preset.db%", "value": "db" },
+                          { "label": "%ports.preset.custom%", "value": "custom" }
+                        ]
+                      },
+                      {
+                        "type": "input",
+                        "bind": "ports_expr",
+                        "label": "%ports.custom%",
+                        "placeholder": "%ports.custom.placeholder%",
+                        "visible": "$ports_is_custom",
+                        "on_submit": "ports-start"
+                      },
+                      {
+                        "type": "select",
+                        "bind": "ports_timeout_ms",
+                        "label": "%ports.timeout%",
+                        "options": [
+                          { "label": "%ports.timeout.300%", "value": "300" },
+                          { "label": "%ports.timeout.600%", "value": "600" },
+                          { "label": "%ports.timeout.1000%", "value": "1000" },
+                          { "label": "%ports.timeout.2000%", "value": "2000" },
+                          { "label": "%ports.timeout.3000%", "value": "3000" }
+                        ]
+                      },
+                      {
+                        "type": "switch",
+                        "bind": "ports_probe_banner",
+                        "label": "%ports.banner%"
+                      },
+                      {
+                        "type": "row",
+                        "gap": "sm",
+                        "children": [
+                          {
+                            "type": "button",
+                            "action": "ports-start",
+                            "label": "%action.scan%",
+                            "icon": "play",
+                            "variant": "primary",
+                            "busy": "$ports_scanning",
+                            "requires_text": "$ports_host"
+                          },
+                          {
+                            "type": "button",
+                            "action": "ports-stop",
+                            "label": "%action.stop%",
+                            "icon": "circle-stop",
+                            "variant": "secondary",
+                            "visible": "$ports_scanning"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "stack",
+                    "gap": "sm",
+                    "visible": "$ports_has_activity",
+                    "children": [
+                      {
+                        "type": "progress",
+                        "value": "$ports_progress",
+                        "max": 100,
+                        "visible": "$ports_scanning"
+                      },
+                      {
+                        "type": "text",
+                        "appearance": "caption",
+                        "tone": "muted",
+                        "text": "$ports_summary"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "section",
+                    "title": "%ports.results%",
+                    "appearance": "grouped",
+                    "gap": "md",
+                    "visible": "$ports_has_results",
+                    "children": [
+                      {
+                        "id": "ports-open-list",
+                        "type": "list",
+                        "items": "$ports_items",
+                        "key": "key",
+                        "title": "title",
+                        "subtitle": "group",
+                        "appearance": "flat-copy-list",
+                        "on_activate": "ports-select-item",
+                        "row_action": "ports-copy-item",
+                        "selected_binding": "$ports_selected_key",
+                        "copied_binding": "$ports_copied_key"
+                      },
+                      {
+                        "type": "row",
+                        "appearance": "between",
+                        "gap": "sm",
+                        "visible": "$ports_has_pages",
+                        "children": [
+                          {
+                            "type": "button",
+                            "action": "ports-prev-page",
+                            "label": "%action.prev%",
+                            "icon": "chevron-left",
+                            "variant": "ghost",
+                            "visible": "$ports_can_prev"
+                          },
+                          {
+                            "type": "text",
+                            "appearance": "caption",
+                            "tone": "muted",
+                            "text": "$ports_page_label"
+                          },
+                          {
+                            "type": "button",
+                            "action": "ports-next-page",
+                            "label": "%action.next%",
+                            "icon": "chevron-right",
+                            "variant": "ghost",
+                            "visible": "$ports_can_next"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "section",
+                    "title": "%ports.detail%",
+                    "appearance": "grouped",
+                    "gap": "sm",
+                    "visible": "$ports_has_selection",
+                    "children": [
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.endpoint%",
+                        "value": "$ports_sel_endpoint",
+                        "copyable": true,
+                        "monospace": true
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.service%",
+                        "value": "$ports_sel_service"
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.latency%",
+                        "value": "$ports_sel_latency",
+                        "monospace": true
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.banner%",
+                        "value": "$ports_sel_banner",
+                        "copyable": true,
+                        "monospace": true,
+                        "visible": "$ports_sel_has_banner"
+                      },
+                      {
+                        "type": "row",
+                        "gap": "sm",
+                        "visible": "$ports_sel_can_open_browser",
+                        "children": [
+                          {
+                            "type": "button",
+                            "action": "ports-open-browser",
+                            "label": "%action.open_browser%",
+                            "icon": "external-link",
+                            "variant": "secondary"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "id": "lan",
+              "title": "%tab.lan%",
+              "content": {
+                "type": "stack",
+                "gap": "lg",
+                "children": [
+                  {
+                    "type": "section",
+                    "title": "",
+                    "appearance": "grouped",
+                    "gap": "md",
+                    "children": [
+                      {
+                        "type": "input",
+                        "bind": "lan_selected_subnet",
+                        "label": "%lan.subnet%",
+                        "placeholder": "%lan.subnet.placeholder%",
+                        "select_options": "$lan_subnet_options",
+                        "on_change": "lan-select-subnet"
+                      },
+                      {
+                        "type": "input",
+                        "bind": "lan_custom_cidr",
+                        "label": "%lan.custom_cidr%",
+                        "placeholder": "%lan.custom_cidr.placeholder%",
+                        "visible": "$lan_is_custom",
+                        "on_submit": "lan-start"
+                      },
+                      {
+                        "type": "select",
+                        "bind": "lan_timeout_ms",
+                        "label": "%lan.timeout%",
+                        "options": [
+                          { "label": "%lan.timeout.200%", "value": "200" },
+                          { "label": "%lan.timeout.400%", "value": "400" },
+                          { "label": "%lan.timeout.800%", "value": "800" },
+                          { "label": "%lan.timeout.1500%", "value": "1500" }
+                        ]
+                      },
+                      {
+                        "type": "row",
+                        "gap": "sm",
+                        "children": [
+                          {
+                            "type": "button",
+                            "action": "lan-start",
+                            "label": "%action.discover%",
+                            "icon": "play",
+                            "variant": "primary",
+                            "busy": "$lan_scanning"
+                          },
+                          {
+                            "type": "button",
+                            "action": "lan-stop",
+                            "label": "%action.stop%",
+                            "icon": "circle-stop",
+                            "variant": "secondary",
+                            "visible": "$lan_scanning"
+                          },
+                          {
+                            "type": "button",
+                            "action": "lan-refresh-ifaces",
+                            "label": "%action.refresh_ifaces%",
+                            "icon": "refresh-cw",
+                            "variant": "ghost",
+                            "visible": "$lan_can_refresh"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "stack",
+                    "gap": "sm",
+                    "visible": "$lan_has_activity",
+                    "children": [
+                      {
+                        "type": "progress",
+                        "value": "$lan_progress",
+                        "max": 100,
+                        "visible": "$lan_scanning"
+                      },
+                      {
+                        "type": "text",
+                        "appearance": "caption",
+                        "tone": "muted",
+                        "text": "$lan_summary"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "section",
+                    "title": "%lan.devices%",
+                    "appearance": "grouped",
+                    "gap": "md",
+                    "visible": "$lan_has_results",
+                    "children": [
+                      {
+                        "id": "lan-device-list",
+                        "type": "list",
+                        "items": "$lan_items",
+                        "key": "ip",
+                        "title": "title",
+                        "subtitle": "group",
+                        "appearance": "flat-copy-list",
+                        "on_activate": "lan-select-item",
+                        "row_action": "lan-copy-item",
+                        "selected_binding": "$lan_selected_ip",
+                        "copied_binding": "$lan_copied_ip"
+                      },
+                      {
+                        "type": "row",
+                        "appearance": "between",
+                        "gap": "sm",
+                        "visible": "$lan_has_pages",
+                        "children": [
+                          {
+                            "type": "button",
+                            "action": "lan-prev-page",
+                            "label": "%action.prev%",
+                            "icon": "chevron-left",
+                            "variant": "ghost",
+                            "visible": "$lan_can_prev"
+                          },
+                          {
+                            "type": "text",
+                            "appearance": "caption",
+                            "tone": "muted",
+                            "text": "$lan_page_label"
+                          },
+                          {
+                            "type": "button",
+                            "action": "lan-next-page",
+                            "label": "%action.next%",
+                            "icon": "chevron-right",
+                            "variant": "ghost",
+                            "visible": "$lan_can_next"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "section",
+                    "title": "%lan.detail%",
+                    "appearance": "grouped",
+                    "gap": "sm",
+                    "visible": "$lan_has_selection",
+                    "children": [
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.ip%",
+                        "value": "$lan_sel_ip",
+                        "copyable": true,
+                        "monospace": true
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.mac%",
+                        "value": "$lan_sel_mac",
+                        "copyable": true,
+                        "monospace": true
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.hostname%",
+                        "value": "$lan_sel_hostname",
+                        "copyable": true
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.latency%",
+                        "value": "$lan_sel_latency",
+                        "monospace": true
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.open_ports%",
+                        "value": "$lan_sel_ports",
+                        "monospace": true
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "id": "diag",
+              "title": "%tab.diag%",
+              "content": {
+                "type": "stack",
+                "gap": "lg",
+                "children": [
+                  {
+                    "type": "section",
+                    "title": "",
+                    "appearance": "grouped",
+                    "gap": "md",
+                    "children": [
+                      {
+                        "type": "input",
+                        "bind": "diag_target",
+                        "label": "%diag.target%",
+                        "placeholder": "%diag.target.placeholder%",
+                        "on_submit": "diag-run"
+                      },
+                      {
+                        "type": "input",
+                        "bind": "diag_port",
+                        "label": "%diag.port%",
+                        "placeholder": "%diag.port.placeholder%",
+                        "on_submit": "diag-run"
+                      },
+                      {
+                        "type": "switch",
+                        "bind": "diag_check_tls",
+                        "label": "%diag.check_tls%"
+                      },
+                      {
+                        "type": "row",
+                        "gap": "sm",
+                        "children": [
+                          {
+                            "type": "button",
+                            "action": "diag-run",
+                            "label": "%action.diagnose%",
+                            "icon": "activity",
+                            "variant": "primary",
+                            "busy": "$diag_running",
+                            "requires_text": "$diag_target"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "section",
+                    "title": "%diag.section.dns%",
+                    "appearance": "grouped",
+                    "gap": "sm",
+                    "visible": "$diag_has_result",
+                    "children": [
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.host%",
+                        "value": "$diag_host",
+                        "copyable": true,
+                        "monospace": true
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.ipv4%",
+                        "value": "$diag_ipv4",
+                        "copyable": true,
+                        "monospace": true
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.ipv6%",
+                        "value": "$diag_ipv6",
+                        "copyable": true,
+                        "monospace": true,
+                        "visible": "$diag_has_ipv6"
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.dns_time%",
+                        "value": "$diag_dns_ms",
+                        "monospace": true
+                      }
+                    ]
+                  },
+                  {
+                    "type": "section",
+                    "title": "%diag.section.rtt%",
+                    "appearance": "grouped",
+                    "gap": "sm",
+                    "visible": "$diag_has_result",
+                    "children": [
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.endpoint%",
+                        "value": "$diag_endpoint",
+                        "copyable": true,
+                        "monospace": true
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.rtt_stats%",
+                        "value": "$diag_rtt_summary",
+                        "monospace": true
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.packet_loss%",
+                        "value": "$diag_loss",
+                        "monospace": true
+                      }
+                    ]
+                  },
+                  {
+                    "type": "section",
+                    "title": "%diag.section.tls%",
+                    "appearance": "grouped",
+                    "gap": "sm",
+                    "visible": "$diag_has_tls",
+                    "children": [
+                      {
+                        "type": "row",
+                        "appearance": "between",
+                        "gap": "sm",
+                        "children": [
+                          {
+                            "type": "text",
+                            "appearance": "label",
+                            "text": "%field.cert_status%"
+                          },
+                          {
+                            "type": "badge",
+                            "text": "$diag_tls_badge",
+                            "tone": "success",
+                            "visible": "$diag_tls_ok"
+                          },
+                          {
+                            "type": "badge",
+                            "text": "$diag_tls_badge",
+                            "tone": "warning",
+                            "visible": "$diag_tls_warn"
+                          },
+                          {
+                            "type": "badge",
+                            "text": "$diag_tls_badge",
+                            "tone": "danger",
+                            "visible": "$diag_tls_danger"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.subject%",
+                        "value": "$diag_tls_subject",
+                        "copyable": true,
+                        "monospace": true
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.san%",
+                        "value": "$diag_tls_san",
+                        "copyable": true,
+                        "monospace": true,
+                        "visible": "$diag_tls_has_san"
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.issuer%",
+                        "value": "$diag_tls_issuer",
+                        "copyable": true
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.valid_from%",
+                        "value": "$diag_tls_not_before",
+                        "monospace": true
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.valid_until%",
+                        "value": "$diag_tls_not_after",
+                        "monospace": true
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.days_remaining%",
+                        "value": "$diag_tls_days",
+                        "monospace": true
+                      },
+                      {
+                        "type": "keyvalue",
+                        "label": "%field.tls_error%",
+                        "value": "$diag_tls_error",
+                        "tone": "danger",
+                        "visible": "$diag_tls_has_error"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

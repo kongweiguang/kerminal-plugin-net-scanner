@@ -1,0 +1,35 @@
+# @author kongweiguang
+[package]
+name = "kerminal-plugin-net-scanner"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+# 宿主构建脚本按此固定名称查找 Sidecar 产物，改名会导致 build/package 失败。
+name = "kerminal-plugin-sidecar"
+path = "src/main.rs"
+
+[dependencies]
+# 与官方模板一致，通过 .kerminal-sdk 指向同版本 SDK；CI 中由发布工作流检出固定 40 位提交。
+kerminal-plugin-sdk = { path = ".kerminal-sdk/sdk/rust" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "net", "process"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+sys-locale = "0.3"
+if-addrs = "0.13"
+# 使用 ring 加密后端而非 aws-lc-rs，避免 Windows/跨平台构建引入 cmake/nasm 外部工具链依赖。
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "0.26"
+x509-parser = "0.16"
+
+[dev-dependencies]
+rcgen = "0.13"
+
+# 排除 .kerminal-sdk，避免 Cargo 将插件清单视为外层工作区根而破坏 SDK 自身的 workspace 继承。
+[workspace]
+exclude = [".kerminal-sdk"]

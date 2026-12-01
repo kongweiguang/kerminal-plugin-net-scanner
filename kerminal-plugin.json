@@ -1,0 +1,135 @@
+{
+  "schema": 1,
+  "id": "kongweiguang.net-scanner",
+  "name": {
+    "zh-CN": "网络扫描与诊断",
+    "en": "Network Scanner & Diagnostics"
+  },
+  "description": {
+    "zh-CN": "集 TCP 端口扫描与 Banner 探测、局域网设备发现与 ARP 解析、以及 DNS/RTT/TLS 证书诊断于一体的网络工具。",
+    "en": "Fast TCP port scanner with banner probing, private LAN device discovery with ARP lookup, and DNS/RTT/TLS certificate diagnostics."
+  },
+  "version": "0.1.0",
+  "api": ">=1.1.0 <2.0.0",
+  "publisher": "kongweiguang",
+  "license": "GPL-3.0-or-later",
+  "repository": "https://github.com/kongweiguang/kerminal-plugin-net-scanner",
+  "categories": [
+    "network"
+  ],
+  "icon": "icon.svg",
+  "runtime": {
+    "kind": "sidecar",
+    "main": {
+      "windows-x86_64": "bin/kerminal-plugin-sidecar.exe",
+      "linux-x86_64": "bin/kerminal-plugin-sidecar",
+      "macos-x86_64": "bin/kerminal-plugin-sidecar",
+      "macos-aarch64": "bin/kerminal-plugin-sidecar"
+    },
+    "activation": "on-demand"
+  },
+  "permissions": [
+    "full-access",
+    "clipboard.write",
+    "shell.openExternal"
+  ],
+  "contributes": {
+    "tools": [
+      {
+        "id": "net-scanner.panel",
+        "title": "%tool.title%",
+        "view": "net.scanner.panel",
+        "scope": "window",
+        "icon": "icon.svg"
+      }
+    ],
+    "mcp_tools": [
+      {
+        "name": "scan_ports",
+        "description": "Scan TCP ports on a target host with optional preset, timeout, and service banner probing.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "host": {
+              "type": "string",
+              "description": "Target hostname or IP address."
+            },
+            "ports": {
+              "type": "string",
+              "description": "Custom port expression such as '22,80,443,8000-8080' (up to 2048 ports)."
+            },
+            "preset": {
+              "type": "string",
+              "enum": ["common", "web", "db"],
+              "description": "Built-in port preset when custom ports are not specified."
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 10000,
+              "description": "Per-port TCP connect timeout in milliseconds."
+            },
+            "probe_banner": {
+              "type": "boolean",
+              "description": "Whether to probe short service banners on discovered open ports."
+            }
+          },
+          "required": ["host"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "scan_lan",
+        "description": "Discover reachable devices on a private/link-local IPv4 subnet (up to /22, 1024 hosts) using fast TCP probes and OS ARP table lookup.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "cidr": {
+              "type": "string",
+              "description": "Optional private IPv4 CIDR (e.g. '192.168.1.0/24'); auto-detects the first active private interface when omitted."
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 5000,
+              "description": "Per-probe TCP connect timeout in milliseconds."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "diagnose_host",
+        "description": "Run DNS resolution, 4x TCP RTT probes, and optional TLS certificate inspection for a hostname, IP, or URL.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "target": {
+              "type": "string",
+              "description": "Target hostname, IP address, or URL (e.g. 'example.com' or 'https://example.com')."
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "description": "Optional target TCP port (defaults to URL port, 443 for TLS/HTTPS, or 80)."
+            },
+            "check_tls": {
+              "type": "boolean",
+              "description": "Whether to perform TLS handshake and inspect the peer X.509 certificate."
+            }
+          },
+          "required": ["target"],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "views": {
+    "net.scanner.panel": {
+      "kind": "native",
+      "file": "views/panel.json"
+    }
+  },
+  "l10n": "l10n"
+}
