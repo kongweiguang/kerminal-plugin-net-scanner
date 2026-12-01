@@ -31,7 +31,9 @@
   "permissions": [
     "full-access",
     "clipboard.write",
-    "shell.openExternal"
+    "shell.openExternal",
+    "hosts.list",
+    "ui.notify"
   ],
   "contributes": {
     "tools": [

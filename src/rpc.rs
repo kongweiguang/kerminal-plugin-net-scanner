@@ -1,7 +1,7 @@
 //! 视图 RPC 注册表：处理 `view.open` / `view.action` / `view.snapshot` / `view.close` 与流式更新广播。
 //! @author kongweiguang
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use kerminal_plugin_sdk::{Context, Error, Result};
 use serde_json::{Value, json};
@@ -15,7 +15,8 @@ use crate::{
         with_cleared_error,
     },
     error::AppError,
-    l10n::Locale,
+    hosts::{build_ssh_command, is_ssh_port, parse_saved_hosts},
+    l10n::{Key, Locale},
     port_spec::{format_endpoint, safe_browser_url},
 };
 
@@ -112,6 +113,24 @@ impl ViewRegistry {
         }
 
         let data = self.controller.full_view_data(Locale::detect()).await;
+
+        // 异步拉取 Kerminal 已保存主机列表：不阻断面板打开，失败时静默降级为空列表。
+        let fetch_ctx = context.clone();
+        let fetch_ctrl = Arc::clone(&self.controller);
+        tokio::spawn(async move {
+            let fetch_cancel = CancellationToken::new();
+            let res = tokio::time::timeout(
+                Duration::from_secs(2),
+                fetch_ctx.request("hosts.list", json!({}), fetch_cancel.clone()),
+            )
+            .await;
+            if let Ok(Ok(value)) = res {
+                let hosts = parse_saved_hosts(&value);
+                let patch = fetch_ctrl.set_saved_hosts(hosts).await;
+                fetch_ctrl.emit_patch(patch).await;
+            }
+        });
+
         Ok(json!({ "data": data }))
     }
 
@@ -203,7 +222,48 @@ impl ViewRegistry {
         cancel: CancellationToken,
     ) -> std::result::Result<(Value, bool), ActionError> {
         match action {
+            // ---------- 公共：Kerminal 已保存主机 ----------
+            "hosts-refresh" => {
+                let hosts = match tokio::time::timeout(
+                    Duration::from_secs(2),
+                    context.request("hosts.list", json!({}), cancel.clone()),
+                )
+                .await
+                {
+                    Ok(Ok(value)) => parse_saved_hosts(&value),
+                    _ => Vec::new(),
+                };
+                let count = hosts.len();
+                let patch = with_cleared_error(self.controller.set_saved_hosts(hosts).await);
+                let msg = locale
+                    .text(Key::NotifyHostsRefreshed)
+                    .replace("{count}", &count.to_string());
+                notify_success(context, &msg, cancel).await;
+                Ok((patch, true))
+            }
+
             // ---------- Tab 1: 端口扫描 ----------
+            "ports-pick-saved-host" => {
+                let id = payload
+                    .get("ports_saved_host")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or(ActionError::App(AppError::ItemNotFound))?;
+                let host = self
+                    .controller
+                    .find_saved_host(id)
+                    .await
+                    .ok_or(ActionError::App(AppError::ItemNotFound))?;
+                let mut ports = self.controller.ports.lock().await;
+                ports.saved_host_id = host.id.clone();
+                ports.host = host.host.clone();
+                let patch = with_cleared_error(json!({
+                    "ports_saved_host": ports.saved_host_id,
+                    "ports_host": ports.host,
+                }));
+                Ok((patch, false))
+            }
             "ports-select-preset" => {
                 let preset = payload
                     .get("ports_preset")
@@ -285,6 +345,56 @@ impl ViewRegistry {
                     .await
                     .map_err(ActionError::Rpc)?;
                 Ok((with_cleared_error(json!({})), false))
+            }
+            "ports-copy-ssh" => {
+                let cmd = {
+                    let ports = self.controller.ports.lock().await;
+                    let selected = ports
+                        .selected_port
+                        .and_then(|p| ports.open_ports.iter().find(|item| item.port == p))
+                        .ok_or(ActionError::App(AppError::ItemNotFound))?;
+                    if !is_ssh_port(selected.port, selected.banner.as_deref()) {
+                        return Err(ActionError::App(AppError::ItemNotFound));
+                    }
+                    build_ssh_command(&ports.scanned_host, Some(selected.port))
+                };
+                context
+                    .request("clipboard.write", json!({ "text": cmd }), cancel.clone())
+                    .await
+                    .map_err(ActionError::Rpc)?;
+                let msg = locale.text(Key::NotifyCopiedSsh).replace("{cmd}", &cmd);
+                notify_success(context, &msg, cancel).await;
+                Ok((with_cleared_error(json!({})), false))
+            }
+            "ports-send-to-diag" => {
+                let (host, port) = {
+                    let ports = self.controller.ports.lock().await;
+                    let selected = ports
+                        .selected_port
+                        .and_then(|p| ports.open_ports.iter().find(|item| item.port == p))
+                        .ok_or(ActionError::App(AppError::ItemNotFound))?;
+                    (ports.scanned_host.clone(), selected.port)
+                };
+                let check_tls = matches!(port, 443 | 8443);
+                let patch = {
+                    let mut diag = self.controller.diag.lock().await;
+                    diag.saved_host_id.clear();
+                    diag.target = host.clone();
+                    diag.port_text = port.to_string();
+                    diag.check_tls = check_tls;
+                    with_cleared_error(json!({
+                        "diag_saved_host": "",
+                        "diag_target": diag.target,
+                        "diag_port": diag.port_text,
+                        "diag_check_tls": diag.check_tls,
+                    }))
+                };
+                let endpoint = format_endpoint(&host, port);
+                let msg = locale
+                    .text(Key::NotifySentToDiag)
+                    .replace("{endpoint}", &endpoint);
+                notify_success(context, &msg, cancel).await;
+                Ok((patch, true))
             }
             "ports-prev-page" => {
                 let mut ports = self.controller.ports.lock().await;
@@ -368,6 +478,46 @@ impl ViewRegistry {
                 }));
                 Ok((patch, false))
             }
+            "lan-send-to-ports" => {
+                let ip = {
+                    let lan = self.controller.lan.lock().await;
+                    lan.selected_ip
+                        .as_deref()
+                        .filter(|sel| lan.devices.iter().any(|d| d.ip == *sel))
+                        .map(str::to_owned)
+                        .ok_or(ActionError::App(AppError::ItemNotFound))?
+                };
+                let patch = {
+                    let mut ports = self.controller.ports.lock().await;
+                    ports.saved_host_id.clear();
+                    ports.host = ip.clone();
+                    with_cleared_error(json!({
+                        "ports_saved_host": "",
+                        "ports_host": ports.host,
+                    }))
+                };
+                let msg = locale.text(Key::NotifySentToPorts).replace("{ip}", &ip);
+                notify_success(context, &msg, cancel).await;
+                Ok((patch, true))
+            }
+            "lan-copy-ssh" => {
+                let ip = {
+                    let lan = self.controller.lan.lock().await;
+                    lan.selected_ip
+                        .as_deref()
+                        .filter(|sel| lan.devices.iter().any(|d| d.ip == *sel))
+                        .map(str::to_owned)
+                        .ok_or(ActionError::App(AppError::ItemNotFound))?
+                };
+                let cmd = build_ssh_command(&ip, None);
+                context
+                    .request("clipboard.write", json!({ "text": cmd }), cancel.clone())
+                    .await
+                    .map_err(ActionError::Rpc)?;
+                let msg = locale.text(Key::NotifyCopiedSsh).replace("{cmd}", &cmd);
+                notify_success(context, &msg, cancel).await;
+                Ok((with_cleared_error(json!({})), false))
+            }
             "lan-prev-page" => {
                 let mut lan = self.controller.lan.lock().await;
                 lan.page = lan.page.saturating_sub(1);
@@ -384,7 +534,34 @@ impl ViewRegistry {
                 Ok((with_cleared_error(lan_display_patch(&lan, locale)), false))
             }
 
-            // ---------- Tab 3: 网络诊断 ----------
+            // ---------- Tab 3: 连接与证书 ----------
+            "diag-pick-saved-host" => {
+                let id = payload
+                    .get("diag_saved_host")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or(ActionError::App(AppError::ItemNotFound))?;
+                let host = self
+                    .controller
+                    .find_saved_host(id)
+                    .await
+                    .ok_or(ActionError::App(AppError::ItemNotFound))?;
+                let port_text = host.port.map(|p| p.to_string()).unwrap_or_default();
+                let check_tls = matches!(host.port, None | Some(443 | 8443));
+                let mut diag = self.controller.diag.lock().await;
+                diag.saved_host_id = host.id.clone();
+                diag.target = host.host.clone();
+                diag.port_text = port_text;
+                diag.check_tls = check_tls;
+                let patch = with_cleared_error(json!({
+                    "diag_saved_host": diag.saved_host_id,
+                    "diag_target": diag.target,
+                    "diag_port": diag.port_text,
+                    "diag_check_tls": diag.check_tls,
+                }));
+                Ok((patch, false))
+            }
             "diag-run" => {
                 let patch = self
                     .controller
@@ -436,6 +613,19 @@ impl ViewRegistry {
                 .await;
         }
     }
+}
+
+/// 尽力通过宿主 `ui.notify` 弹出成功提示；宿主不支持或超时时静默忽略，不阻断主动作。
+async fn notify_success(context: &Context, message: &str, cancel: CancellationToken) {
+    let _ = tokio::time::timeout(
+        Duration::from_secs(1),
+        context.request(
+            "ui.notify",
+            json!({ "level": "success", "message": message }),
+            cancel,
+        ),
+    )
+    .await;
 }
 
 /// 区分插件业务错误与底层协议/宿主错误。

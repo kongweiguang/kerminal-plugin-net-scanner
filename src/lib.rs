@@ -6,6 +6,7 @@ pub mod controller;
 pub mod diag;
 pub mod entry;
 pub mod error;
+pub mod hosts;
 pub mod l10n;
 pub mod lan;
 pub mod mcp;

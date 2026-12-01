@@ -20,6 +20,7 @@ use crate::{
     },
     diag::{DiagnoseReport, TlsCertStatus, diagnose_host},
     error::AppError,
+    hosts::{SavedHost, is_ssh_port, saved_host_options},
     l10n::{Key, Locale},
     lan::{
         LanDevice, LanScanProgress, LocalSubnet, PrivateCidr, detect_private_subnets, scan_lan,
@@ -42,6 +43,7 @@ struct RunningTask {
 pub struct PortsState {
     /// 单调递增运行代次，用于丢弃任何迟到或已被停止/替换的后台任务补丁。
     pub run_id: u64,
+    pub saved_host_id: String,
     pub host: String,
     pub preset: String,
     pub expr: String,
@@ -63,6 +65,7 @@ impl Default for PortsState {
     fn default() -> Self {
         Self {
             run_id: 0,
+            saved_host_id: String::new(),
             host: "127.0.0.1".to_owned(),
             preset: "common".to_owned(),
             expr: "22,80,443,8080".to_owned(),
@@ -157,6 +160,7 @@ impl LanState {
 pub struct DiagState {
     /// 单调递增运行代次，防止取消或重跑后旧诊断结果覆盖当前状态。
     pub run_id: u64,
+    pub saved_host_id: String,
     pub target: String,
     pub port_text: String,
     pub check_tls: bool,
@@ -168,6 +172,7 @@ impl Default for DiagState {
     fn default() -> Self {
         Self {
             run_id: 0,
+            saved_host_id: String::new(),
             target: String::new(),
             port_text: String::new(),
             check_tls: true,
@@ -179,6 +184,7 @@ impl Default for DiagState {
 
 /// 全局共享控制器，负责状态同步、后台任务生命周期与优雅退出回收。
 pub struct Controller {
+    pub saved_hosts: Mutex<Vec<SavedHost>>,
     pub ports: Mutex<PortsState>,
     pub lan: Mutex<LanState>,
     pub diag: Mutex<DiagState>,
@@ -192,6 +198,7 @@ impl Controller {
     /// 创建共享控制器并完成首次本地私网网段探测。
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
+            saved_hosts: Mutex::new(Vec::new()),
             ports: Mutex::new(PortsState::default()),
             lan: Mutex::new(LanState::new_detected()),
             diag: Mutex::new(DiagState::default()),
@@ -207,6 +214,11 @@ impl Controller {
         *self.emitter.lock().await = Some(emitter);
     }
 
+    /// 通过已注册的有序广播器推送异步补丁（供 `ViewRegistry` 异步任务复用）。
+    pub async fn emit_patch(&self, patch: Value) {
+        self.emit(patch).await;
+    }
+
     /// 通过已注册广播器发出异步补丁。
     async fn emit(&self, patch: Value) {
         if let Some(emitter) = self.emitter.lock().await.clone() {
@@ -214,13 +226,55 @@ impl Controller {
         }
     }
 
+    /// 替换缓存的 Kerminal 已保存主机列表，清理已失效的选中 ID，并返回下拉选项补丁。
+    pub async fn set_saved_hosts(&self, hosts: Vec<SavedHost>) -> Value {
+        let options = saved_host_options(&hosts);
+        let ports_saved_host = {
+            let mut ports = self.ports.lock().await;
+            if !ports.saved_host_id.is_empty() && !hosts.iter().any(|h| h.id == ports.saved_host_id)
+            {
+                ports.saved_host_id.clear();
+            }
+            ports.saved_host_id.clone()
+        };
+        let diag_saved_host = {
+            let mut diag = self.diag.lock().await;
+            if !diag.saved_host_id.is_empty() && !hosts.iter().any(|h| h.id == diag.saved_host_id) {
+                diag.saved_host_id.clear();
+            }
+            diag.saved_host_id.clone()
+        };
+        *self.saved_hosts.lock().await = hosts;
+        json!({
+            "saved_host_options": options,
+            "ports_saved_host": ports_saved_host,
+            "diag_saved_host": diag_saved_host,
+        })
+    }
+
+    /// 按主机 ID 查找已缓存的 Kerminal 主机元数据。
+    pub async fn find_saved_host(&self, id: &str) -> Option<SavedHost> {
+        self.saved_hosts
+            .lock()
+            .await
+            .iter()
+            .find(|h| h.id == id)
+            .cloned()
+    }
+
     /// 生成打开视图时的完整初始数据对象（覆盖 `panel.json` 中声明的所有字段）。
     pub async fn full_view_data(&self, locale: Locale) -> Value {
         let mut map = serde_json::Map::new();
         map.insert("error".into(), Value::Null);
         map.insert("show_error".into(), Value::Bool(false));
+        let host_options = saved_host_options(&self.saved_hosts.lock().await);
+        map.insert("saved_host_options".into(), Value::Array(host_options));
 
         let ports = self.ports.lock().await;
+        map.insert(
+            "ports_saved_host".into(),
+            Value::String(ports.saved_host_id.clone()),
+        );
         merge_object(&mut map, ports_form_patch(&ports));
         merge_object(&mut map, ports_display_patch(&ports, locale));
         drop(ports);
@@ -231,6 +285,10 @@ impl Controller {
         drop(lan);
 
         let diag = self.diag.lock().await;
+        map.insert(
+            "diag_saved_host".into(),
+            Value::String(diag.saved_host_id.clone()),
+        );
         merge_object(&mut map, diag_form_patch(&diag));
         merge_object(&mut map, diag_display_patch(&diag, locale));
 
@@ -907,10 +965,12 @@ pub fn ports_display_patch(ports: &PortsState, locale: Locale) -> Value {
         sel_latency,
         sel_banner,
         sel_has_banner,
+        sel_is_ssh,
         sel_can_open_browser,
     ) = match selected {
         Some(item) => {
             let endpoint = format_endpoint(&ports.scanned_host, item.port);
+            let ssh = is_ssh_port(item.port, item.banner.as_deref());
             let can_open =
                 safe_browser_url(&ports.scanned_host, item.port, item.banner.as_deref()).is_some();
             (
@@ -920,6 +980,7 @@ pub fn ports_display_patch(ports: &PortsState, locale: Locale) -> Value {
                 format!("{} ms", item.latency_ms),
                 item.banner.clone().unwrap_or_default(),
                 item.banner.is_some(),
+                ssh,
                 can_open,
             )
         }
@@ -929,6 +990,7 @@ pub fn ports_display_patch(ports: &PortsState, locale: Locale) -> Value {
             String::new(),
             String::new(),
             String::new(),
+            false,
             false,
             false,
         ),
@@ -959,6 +1021,7 @@ pub fn ports_display_patch(ports: &PortsState, locale: Locale) -> Value {
         "ports_sel_latency": sel_latency,
         "ports_sel_banner": sel_banner,
         "ports_sel_has_banner": sel_has_banner,
+        "ports_sel_is_ssh": sel_is_ssh,
         "ports_sel_can_open_browser": sel_can_open_browser,
     })
 }

@@ -60,6 +60,10 @@ pub enum Key {
     CertStatusError,
     DaysRemaining,
     DaysExpired,
+    NotifySentToPorts,
+    NotifySentToDiag,
+    NotifyCopiedSsh,
+    NotifyHostsRefreshed,
     ErrInvalidHost,
     ErrInvalidPortSpec,
     ErrTooManyPorts,
@@ -128,6 +132,19 @@ impl Key {
             Self::CertStatusError => ("握手/校验失败", "TLS Failed"),
             Self::DaysRemaining => ("{days} 天", "{days} days"),
             Self::DaysExpired => ("已过期 {days} 天", "Expired {days} days ago"),
+            Self::NotifySentToPorts => (
+                "已将 {ip} 填入「端口扫描」，可切换标签页直接扫描",
+                "Filled {ip} into Port Scan; switch tabs to start scanning",
+            ),
+            Self::NotifySentToDiag => (
+                "已将 {endpoint} 填入「连接与证书」，可切换标签页直接诊断",
+                "Filled {endpoint} into Connection & TLS; switch tabs to diagnose",
+            ),
+            Self::NotifyCopiedSsh => ("已复制 SSH 命令：{cmd}", "Copied SSH command: {cmd}"),
+            Self::NotifyHostsRefreshed => (
+                "已同步 {count} 台已保存主机",
+                "Synced {count} saved host(s)",
+            ),
             Self::ErrInvalidHost => (
                 "请输入有效的目标主机名或 IP 地址",
                 "Enter a valid target hostname or IP address",
@@ -214,6 +231,10 @@ mod tests {
             Key::CertStatusError,
             Key::DaysRemaining,
             Key::DaysExpired,
+            Key::NotifySentToPorts,
+            Key::NotifySentToDiag,
+            Key::NotifyCopiedSsh,
+            Key::NotifyHostsRefreshed,
             Key::ErrInvalidHost,
             Key::ErrInvalidPortSpec,
             Key::ErrTooManyPorts,
@@ -271,6 +292,54 @@ mod tests {
                 );
             }
         }
+        english_and_chinese_match(&english, &chinese);
+    }
+
+    /// 校验 `panel.json` 中引用的全部图标均在已验证的宿主内置 Lucide 图标白名单内。
+    #[test]
+    fn panel_icons_are_valid_builtin_lucide_names() {
+        const VALID_ICONS: &[&str] = &[
+            "play",
+            "circle-stop",
+            "refresh-cw",
+            "chevron-left",
+            "chevron-right",
+            "external-link",
+            "activity",
+            "terminal",
+            "search",
+        ];
+        fn collect_icons(node: &serde_json::Value, out: &mut Vec<String>) {
+            if let Some(obj) = node.as_object() {
+                if let Some(icon) = obj.get("icon").and_then(serde_json::Value::as_str) {
+                    out.push(icon.to_owned());
+                }
+                for value in obj.values() {
+                    collect_icons(value, out);
+                }
+            } else if let Some(arr) = node.as_array() {
+                for item in arr {
+                    collect_icons(item, out);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let view: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.join("resources/views/panel.json")).unwrap(),
+        )
+        .unwrap();
+        let mut icons = Vec::new();
+        collect_icons(&view["root"], &mut icons);
+        assert!(!icons.is_empty(), "panel.json should declare button icons");
+        for icon in icons {
+            assert!(
+                VALID_ICONS.contains(&icon.as_str()),
+                "unexpected icon name in panel.json: {icon}"
+            );
+        }
+    }
+
+    fn english_and_chinese_match(english: &serde_json::Value, chinese: &serde_json::Value) {
         let mut en_keys: Vec<_> = english.as_object().unwrap().keys().cloned().collect();
         let mut zh_keys: Vec<_> = chinese.as_object().unwrap().keys().cloned().collect();
         en_keys.sort();

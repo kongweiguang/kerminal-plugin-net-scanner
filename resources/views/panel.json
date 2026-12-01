@@ -3,6 +3,9 @@
   "data": {
     "error": null,
     "show_error": false,
+    "saved_host_options": [],
+    "ports_saved_host": "",
+    "diag_saved_host": "",
 
     "ports_host": "127.0.0.1",
     "ports_preset": "common",
@@ -28,6 +31,7 @@
     "ports_sel_latency": "",
     "ports_sel_banner": "",
     "ports_sel_has_banner": false,
+    "ports_sel_is_ssh": false,
     "ports_sel_can_open_browser": false,
 
     "lan_selected_subnet": "",
@@ -121,11 +125,49 @@
                 "gap": "lg",
                 "children": [
                   {
+                    "type": "text",
+                    "appearance": "caption",
+                    "tone": "muted",
+                    "text": "%ports.intro%"
+                  },
+                  {
                     "type": "section",
                     "title": "",
                     "appearance": "grouped",
                     "gap": "md",
                     "children": [
+                      {
+                        "type": "stack",
+                        "gap": "sm",
+                        "children": [
+                          {
+                            "type": "row",
+                            "appearance": "between",
+                            "gap": "sm",
+                            "children": [
+                              {
+                                "type": "text",
+                                "appearance": "label",
+                                "text": "%field.saved_host%"
+                              },
+                              {
+                                "type": "button",
+                                "action": "hosts-refresh",
+                                "label": "%action.refresh_hosts%",
+                                "icon": "refresh-cw",
+                                "variant": "ghost"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "input",
+                            "bind": "ports_saved_host",
+                            "placeholder": "%placeholder.saved_host%",
+                            "select_options": "$saved_host_options",
+                            "on_change": "ports-pick-saved-host"
+                          }
+                        ]
+                      },
                       {
                         "type": "input",
                         "bind": "ports_host",
@@ -302,14 +344,29 @@
                       {
                         "type": "row",
                         "gap": "sm",
-                        "visible": "$ports_sel_can_open_browser",
                         "children": [
+                          {
+                            "type": "button",
+                            "action": "ports-send-to-diag",
+                            "label": "%action.send_to_diag%",
+                            "icon": "activity",
+                            "variant": "secondary"
+                          },
+                          {
+                            "type": "button",
+                            "action": "ports-copy-ssh",
+                            "label": "%action.copy_ssh%",
+                            "icon": "terminal",
+                            "variant": "secondary",
+                            "visible": "$ports_sel_is_ssh"
+                          },
                           {
                             "type": "button",
                             "action": "ports-open-browser",
                             "label": "%action.open_browser%",
                             "icon": "external-link",
-                            "variant": "secondary"
+                            "variant": "secondary",
+                            "visible": "$ports_sel_can_open_browser"
                           }
                         ]
                       }
@@ -325,6 +382,12 @@
                 "type": "stack",
                 "gap": "lg",
                 "children": [
+                  {
+                    "type": "text",
+                    "appearance": "caption",
+                    "tone": "muted",
+                    "text": "%lan.intro%"
+                  },
                   {
                     "type": "section",
                     "title": "",
@@ -499,6 +562,26 @@
                         "label": "%field.open_ports%",
                         "value": "$lan_sel_ports",
                         "monospace": true
+                      },
+                      {
+                        "type": "row",
+                        "gap": "sm",
+                        "children": [
+                          {
+                            "type": "button",
+                            "action": "lan-send-to-ports",
+                            "label": "%action.send_to_ports%",
+                            "icon": "search",
+                            "variant": "secondary"
+                          },
+                          {
+                            "type": "button",
+                            "action": "lan-copy-ssh",
+                            "label": "%action.copy_ssh%",
+                            "icon": "terminal",
+                            "variant": "secondary"
+                          }
+                        ]
                       }
                     ]
                   }
@@ -513,11 +596,49 @@
                 "gap": "lg",
                 "children": [
                   {
+                    "type": "text",
+                    "appearance": "caption",
+                    "tone": "muted",
+                    "text": "%diag.intro%"
+                  },
+                  {
                     "type": "section",
                     "title": "",
                     "appearance": "grouped",
                     "gap": "md",
                     "children": [
+                      {
+                        "type": "stack",
+                        "gap": "sm",
+                        "children": [
+                          {
+                            "type": "row",
+                            "appearance": "between",
+                            "gap": "sm",
+                            "children": [
+                              {
+                                "type": "text",
+                                "appearance": "label",
+                                "text": "%field.saved_host%"
+                              },
+                              {
+                                "type": "button",
+                                "action": "hosts-refresh",
+                                "label": "%action.refresh_hosts%",
+                                "icon": "refresh-cw",
+                                "variant": "ghost"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "input",
+                            "bind": "diag_saved_host",
+                            "placeholder": "%placeholder.saved_host%",
+                            "select_options": "$saved_host_options",
+                            "on_change": "diag-pick-saved-host"
+                          }
+                        ]
+                      },
                       {
                         "type": "input",
                         "bind": "diag_target",
