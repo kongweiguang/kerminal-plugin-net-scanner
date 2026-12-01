@@ -52,6 +52,7 @@ pub enum Key {
     LanSummaryDone,
     LanSummaryCancelled,
     LanSummaryNone,
+    SummaryClickRowHint,
     PageLabel,
     UnknownValue,
     NoneValue,
@@ -120,6 +121,10 @@ impl Key {
             Self::LanSummaryNone => (
                 "已完成 {cidr}（{total} 主机），未发现活跃设备，用时 {ms} ms",
                 "Finished {cidr} ({total} hosts): no active devices found in {ms} ms",
+            ),
+            Self::SummaryClickRowHint => (
+                "点击任意行查看详情与快捷操作",
+                "Click any row for details & quick actions",
             ),
             Self::PageLabel => (
                 "第 {page} / {pages} 页（共 {total} 项）",
@@ -220,6 +225,7 @@ mod tests {
             Key::LanSummaryDone,
             Key::LanSummaryCancelled,
             Key::LanSummaryNone,
+            Key::SummaryClickRowHint,
             Key::PageLabel,
             Key::UnknownValue,
             Key::NoneValue,

@@ -895,7 +895,7 @@ pub fn ports_display_patch(ports: &PortsState, locale: Locale) -> Value {
         ((ports.completed as f64) / (ports.total as f64) * 100.0).clamp(0.0, 100.0)
     };
     let has_activity = ports.scanning || ports.total > 0;
-    let summary = if ports.scanning {
+    let mut summary = if ports.scanning {
         locale
             .text(Key::PortsSummaryScanning)
             .replace("{host}", &ports.scanned_host)
@@ -924,6 +924,10 @@ pub fn ports_display_patch(ports: &PortsState, locale: Locale) -> Value {
     } else {
         String::new()
     };
+    if !summary.is_empty() && !ports.open_ports.is_empty() && ports.selected_port.is_none() {
+        summary.push_str(" · ");
+        summary.push_str(locale.text(Key::SummaryClickRowHint));
+    }
 
     let total_items = ports.open_ports.len();
     let total_pages = total_items.div_ceil(PAGE_SIZE).max(1);
@@ -1056,7 +1060,7 @@ pub fn lan_display_patch(lan: &LanState, locale: Locale) -> Value {
         ((lan.completed as f64) / (lan.total as f64) * 100.0).clamp(0.0, 100.0)
     };
     let has_activity = lan.scanning || lan.total > 0;
-    let summary = if lan.scanning {
+    let mut summary = if lan.scanning {
         locale
             .text(Key::LanSummaryScanning)
             .replace("{cidr}", &lan.scanned_cidr)
@@ -1085,6 +1089,10 @@ pub fn lan_display_patch(lan: &LanState, locale: Locale) -> Value {
     } else {
         String::new()
     };
+    if !summary.is_empty() && !lan.devices.is_empty() && lan.selected_ip.is_none() {
+        summary.push_str(" · ");
+        summary.push_str(locale.text(Key::SummaryClickRowHint));
+    }
 
     let total_items = lan.devices.len();
     let total_pages = total_items.div_ceil(PAGE_SIZE).max(1);

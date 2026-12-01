@@ -154,15 +154,33 @@
                         "on_submit": "ports-start"
                       },
                       {
-                        "type": "select",
-                        "bind": "ports_preset",
-                        "label": "%ports.preset%",
-                        "on_change": "ports-select-preset",
-                        "options": [
-                          { "label": "%ports.preset.common%", "value": "common" },
-                          { "label": "%ports.preset.web%", "value": "web" },
-                          { "label": "%ports.preset.db%", "value": "db" },
-                          { "label": "%ports.preset.custom%", "value": "custom" }
+                        "type": "row",
+                        "gap": "sm",
+                        "children": [
+                          {
+                            "type": "select",
+                            "bind": "ports_preset",
+                            "label": "%ports.preset%",
+                            "on_change": "ports-select-preset",
+                            "options": [
+                              { "label": "%ports.preset.common%", "value": "common" },
+                              { "label": "%ports.preset.web%", "value": "web" },
+                              { "label": "%ports.preset.db%", "value": "db" },
+                              { "label": "%ports.preset.custom%", "value": "custom" }
+                            ]
+                          },
+                          {
+                            "type": "select",
+                            "bind": "ports_timeout_ms",
+                            "label": "%ports.timeout%",
+                            "options": [
+                              { "label": "%ports.timeout.300%", "value": "300" },
+                              { "label": "%ports.timeout.600%", "value": "600" },
+                              { "label": "%ports.timeout.1000%", "value": "1000" },
+                              { "label": "%ports.timeout.2000%", "value": "2000" },
+                              { "label": "%ports.timeout.3000%", "value": "3000" }
+                            ]
+                          }
                         ]
                       },
                       {
@@ -172,18 +190,6 @@
                         "placeholder": "%ports.custom.placeholder%",
                         "visible": "$ports_is_custom",
                         "on_submit": "ports-start"
-                      },
-                      {
-                        "type": "select",
-                        "bind": "ports_timeout_ms",
-                        "label": "%ports.timeout%",
-                        "options": [
-                          { "label": "%ports.timeout.300%", "value": "300" },
-                          { "label": "%ports.timeout.600%", "value": "600" },
-                          { "label": "%ports.timeout.1000%", "value": "1000" },
-                          { "label": "%ports.timeout.2000%", "value": "2000" },
-                          { "label": "%ports.timeout.3000%", "value": "3000" }
-                        ]
                       },
                       {
                         "type": "switch",

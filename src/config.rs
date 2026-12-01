@@ -47,8 +47,9 @@ pub const DIAG_TLS_TIMEOUT: Duration = Duration::from_millis(4000);
 /// 证书剩余天数低于该阈值时标记为警告状态。
 pub const TLS_WARN_DAYS: i64 = 14;
 
-/// 宿主 `flat-copy-list` 单次渲染上限为 64 条；本插件每页 50 条以留出充足余量。
-pub const PAGE_SIZE: usize = 50;
+/// 每页展示 12 条结果：既远低于宿主 `flat-copy-list` 的 64 条上限，又能让结果列表与下方
+/// 选中详情卡片和快捷按钮在同一视口内同屏可见，避免点击列表行后详情落在视口外。
+pub const PAGE_SIZE: usize = 12;
 /// 实时流式推送 `view.update` 的最小节流间隔，确保界面流畅且不积压通道。
 pub const STREAM_THROTTLE_INTERVAL: Duration = Duration::from_millis(120);
 /// 进程退出时等待后台扫描任务取消回收的最大宽限时间。

@@ -310,15 +310,19 @@ fn pagination_keeps_flat_copy_list_within_page_budget() {
     use kerminal_plugin_net_scanner::{
         config::PAGE_SIZE,
         controller::{PortsState, ports_display_patch},
-        l10n::Locale,
+        l10n::{Key, Locale},
         scanner::OpenPort,
     };
 
+    assert_eq!(PAGE_SIZE, 12);
     let mut state = PortsState {
         scanned_host: "127.0.0.1".to_owned(),
+        total: 20,
+        completed: 20,
+        elapsed_ms: Some(15),
         ..Default::default()
     };
-    for port in 1..=65u16 {
+    for port in 1..=20u16 {
         state.open_ports.push(OpenPort {
             port,
             latency_ms: 1,
@@ -326,19 +330,34 @@ fn pagination_keeps_flat_copy_list_within_page_budget() {
             banner: None,
         });
     }
-    let page0 = ports_display_patch(&state, Locale::En);
+    let page0 = ports_display_patch(&state, Locale::Zh);
     assert_eq!(page0["ports_has_pages"], true);
     assert_eq!(page0["ports_can_prev"], false);
     assert_eq!(page0["ports_can_next"], true);
     assert_eq!(page0["ports_items"].as_array().unwrap().len(), PAGE_SIZE);
+    assert!(
+        page0["ports_summary"]
+            .as_str()
+            .unwrap()
+            .contains(Locale::Zh.text(Key::SummaryClickRowHint)),
+        "unselected results should show click-row hint in summary"
+    );
 
     state.page = 1;
-    let page1 = ports_display_patch(&state, Locale::En);
+    state.selected_port = Some(13);
+    let page1 = ports_display_patch(&state, Locale::Zh);
     assert_eq!(page1["ports_can_prev"], true);
     assert_eq!(page1["ports_can_next"], false);
     assert_eq!(
         page1["ports_items"].as_array().unwrap().len(),
-        65 - PAGE_SIZE
+        20 - PAGE_SIZE
+    );
+    assert!(
+        !page1["ports_summary"]
+            .as_str()
+            .unwrap()
+            .contains(Locale::Zh.text(Key::SummaryClickRowHint)),
+        "once a row is selected, click-row hint should disappear from summary"
     );
 }
 
