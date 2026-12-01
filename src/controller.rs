@@ -20,7 +20,6 @@ use crate::{
     },
     diag::{DiagnoseReport, TlsCertStatus, diagnose_host},
     error::AppError,
-    hosts::{SavedHost, is_ssh_port, saved_host_options},
     l10n::{Key, Locale},
     lan::{
         LanDevice, LanScanProgress, LocalSubnet, PrivateCidr, detect_private_subnets, scan_lan,
@@ -28,6 +27,7 @@ use crate::{
     },
     port_spec::{PortPreset, format_endpoint, normalize_host, parse_port_spec, safe_browser_url},
     scanner::{OpenPort, PortScanProgress, scan_ports, validate_port_timeout},
+    targets::{build_recent_target_options, is_ssh_port, record_recent_host},
 };
 
 /// 用于向所有已打开视图实例按 FIFO 顺序推送增量补丁的广播回调类型。
@@ -43,7 +43,7 @@ struct RunningTask {
 pub struct PortsState {
     /// 单调递增运行代次，用于丢弃任何迟到或已被停止/替换的后台任务补丁。
     pub run_id: u64,
-    pub saved_host_id: String,
+    pub recent_target: String,
     pub host: String,
     pub preset: String,
     pub expr: String,
@@ -65,7 +65,7 @@ impl Default for PortsState {
     fn default() -> Self {
         Self {
             run_id: 0,
-            saved_host_id: String::new(),
+            recent_target: String::new(),
             host: "127.0.0.1".to_owned(),
             preset: "common".to_owned(),
             expr: "22,80,443,8080".to_owned(),
@@ -160,7 +160,7 @@ impl LanState {
 pub struct DiagState {
     /// 单调递增运行代次，防止取消或重跑后旧诊断结果覆盖当前状态。
     pub run_id: u64,
-    pub saved_host_id: String,
+    pub recent_target: String,
     pub target: String,
     pub port_text: String,
     pub check_tls: bool,
@@ -172,7 +172,7 @@ impl Default for DiagState {
     fn default() -> Self {
         Self {
             run_id: 0,
-            saved_host_id: String::new(),
+            recent_target: String::new(),
             target: String::new(),
             port_text: String::new(),
             check_tls: true,
@@ -184,7 +184,7 @@ impl Default for DiagState {
 
 /// 全局共享控制器，负责状态同步、后台任务生命周期与优雅退出回收。
 pub struct Controller {
-    pub saved_hosts: Mutex<Vec<SavedHost>>,
+    pub recent_hosts: Mutex<Vec<String>>,
     pub ports: Mutex<PortsState>,
     pub lan: Mutex<LanState>,
     pub diag: Mutex<DiagState>,
@@ -198,7 +198,7 @@ impl Controller {
     /// 创建共享控制器并完成首次本地私网网段探测。
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            saved_hosts: Mutex::new(Vec::new()),
+            recent_hosts: Mutex::new(Vec::new()),
             ports: Mutex::new(PortsState::default()),
             lan: Mutex::new(LanState::new_detected()),
             diag: Mutex::new(DiagState::default()),
@@ -214,11 +214,6 @@ impl Controller {
         *self.emitter.lock().await = Some(emitter);
     }
 
-    /// 通过已注册的有序广播器推送异步补丁（供 `ViewRegistry` 异步任务复用）。
-    pub async fn emit_patch(&self, patch: Value) {
-        self.emit(patch).await;
-    }
-
     /// 通过已注册广播器发出异步补丁。
     async fn emit(&self, patch: Value) {
         if let Some(emitter) = self.emitter.lock().await.clone() {
@@ -226,40 +221,25 @@ impl Controller {
         }
     }
 
-    /// 替换缓存的 Kerminal 已保存主机列表，清理已失效的选中 ID，并返回下拉选项补丁。
-    pub async fn set_saved_hosts(&self, hosts: Vec<SavedHost>) -> Value {
-        let options = saved_host_options(&hosts);
-        let ports_saved_host = {
-            let mut ports = self.ports.lock().await;
-            if !ports.saved_host_id.is_empty() && !hosts.iter().any(|h| h.id == ports.saved_host_id)
-            {
-                ports.saved_host_id.clear();
-            }
-            ports.saved_host_id.clone()
-        };
-        let diag_saved_host = {
-            let mut diag = self.diag.lock().await;
-            if !diag.saved_host_id.is_empty() && !hosts.iter().any(|h| h.id == diag.saved_host_id) {
-                diag.saved_host_id.clear();
-            }
-            diag.saved_host_id.clone()
-        };
-        *self.saved_hosts.lock().await = hosts;
+    /// 汇总本会话的局域网已发现设备与最近扫描/诊断目标，生成可搜索下拉选项补丁。
+    pub async fn recent_targets_patch(&self, locale: Locale) -> Value {
+        let devices = self.lan.lock().await.devices.clone();
+        let recent = self.recent_hosts.lock().await.clone();
+        let options = build_recent_target_options(&devices, &recent, locale);
+        let has_recent = !options.is_empty();
         json!({
-            "saved_host_options": options,
-            "ports_saved_host": ports_saved_host,
-            "diag_saved_host": diag_saved_host,
+            "has_recent_targets": has_recent,
+            "recent_target_options": options,
         })
     }
 
-    /// 按主机 ID 查找已缓存的 Kerminal 主机元数据。
-    pub async fn find_saved_host(&self, id: &str) -> Option<SavedHost> {
-        self.saved_hosts
-            .lock()
-            .await
-            .iter()
-            .find(|h| h.id == id)
-            .cloned()
+    /// 记录一次最近扫描或诊断过的目标，并返回同步后的下拉选项补丁。
+    pub async fn record_recent_target(&self, host: &str, locale: Locale) -> Value {
+        {
+            let mut recent = self.recent_hosts.lock().await;
+            record_recent_host(&mut recent, host);
+        }
+        self.recent_targets_patch(locale).await
     }
 
     /// 生成打开视图时的完整初始数据对象（覆盖 `panel.json` 中声明的所有字段）。
@@ -267,13 +247,12 @@ impl Controller {
         let mut map = serde_json::Map::new();
         map.insert("error".into(), Value::Null);
         map.insert("show_error".into(), Value::Bool(false));
-        let host_options = saved_host_options(&self.saved_hosts.lock().await);
-        map.insert("saved_host_options".into(), Value::Array(host_options));
+        merge_object(&mut map, self.recent_targets_patch(locale).await);
 
         let ports = self.ports.lock().await;
         map.insert(
-            "ports_saved_host".into(),
-            Value::String(ports.saved_host_id.clone()),
+            "ports_recent_target".into(),
+            Value::String(ports.recent_target.clone()),
         );
         merge_object(&mut map, ports_form_patch(&ports));
         merge_object(&mut map, ports_display_patch(&ports, locale));
@@ -286,8 +265,8 @@ impl Controller {
 
         let diag = self.diag.lock().await;
         map.insert(
-            "diag_saved_host".into(),
-            Value::String(diag.saved_host_id.clone()),
+            "diag_recent_target".into(),
+            Value::String(diag.recent_target.clone()),
         );
         merge_object(&mut map, diag_form_patch(&diag));
         merge_object(&mut map, diag_display_patch(&diag, locale));
@@ -429,8 +408,12 @@ impl Controller {
         ports.selected_port = None;
         ports.copied_key.clear();
 
-        let initial_patch = with_cleared_error(ports_display_patch(&ports, locale));
+        let mut initial_patch = with_cleared_error(ports_display_patch(&ports, locale));
         drop(ports);
+        let recent_patch = self.record_recent_target(&host, locale).await;
+        if let Some(obj) = initial_patch.as_object_mut() {
+            merge_object(obj, recent_patch);
+        }
 
         let cancel = CancellationToken::new();
         let task_cancel = cancel.clone();
@@ -660,7 +643,7 @@ impl Controller {
                 return;
             };
 
-            let final_patch = {
+            let mut final_patch = {
                 let mut st = controller.lan.lock().await;
                 if st.run_id != expected_run_id {
                     return;
@@ -694,6 +677,10 @@ impl Controller {
                     }
                 }
             };
+            let recent_patch = controller.recent_targets_patch(locale).await;
+            if let Some(obj) = final_patch.as_object_mut() {
+                merge_object(obj, recent_patch);
+            }
             controller.emit(final_patch).await;
         });
 
@@ -731,7 +718,7 @@ impl Controller {
         payload: &Value,
         locale: Locale,
     ) -> Result<Value, AppError> {
-        let (target, port_override, check_tls, expected_run_id, initial_patch) = {
+        let (target, parsed_host, port_override, check_tls, expected_run_id, mut initial_patch) = {
             let mut diag = self.diag.lock().await;
             if diag.running {
                 return Err(AppError::ScanAlreadyRunning);
@@ -762,19 +749,28 @@ impl Controller {
                 Some(port)
             };
             // 先预校验目标，避免无效目标进入 running 状态闪烁。
-            crate::diag::parse_diagnose_target(&diag.target, port_override, Some(diag.check_tls))?;
+            let parsed = crate::diag::parse_diagnose_target(
+                &diag.target,
+                port_override,
+                Some(diag.check_tls),
+            )?;
             diag.run_id = diag.run_id.wrapping_add(1);
             let run_id = diag.run_id;
             diag.running = true;
             let patch = with_cleared_error(diag_display_patch(&diag, locale));
             (
                 diag.target.clone(),
+                parsed.host,
                 port_override,
                 diag.check_tls,
                 run_id,
                 patch,
             )
         };
+        let recent_patch = self.record_recent_target(&parsed_host, locale).await;
+        if let Some(obj) = initial_patch.as_object_mut() {
+            merge_object(obj, recent_patch);
+        }
 
         let cancel = CancellationToken::new();
         let task_cancel = cancel.clone();

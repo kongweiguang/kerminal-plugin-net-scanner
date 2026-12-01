@@ -343,82 +343,51 @@ fn pagination_keeps_flat_copy_list_within_page_budget() {
 }
 
 #[test]
-fn saved_hosts_parsing_formatting_and_ssh_helpers() {
-    use kerminal_plugin_net_scanner::hosts::{
-        SavedHost, build_ssh_command, format_saved_host_label, is_ssh_port, parse_saved_hosts,
-        saved_host_options,
+fn recent_targets_merging_dedup_and_ssh_helpers() {
+    use kerminal_plugin_net_scanner::{
+        l10n::Locale,
+        lan::LanDevice,
+        targets::{
+            build_recent_target_options, build_ssh_command, is_ssh_port, record_recent_host,
+        },
     };
-    use serde_json::json;
 
-    let payload = json!({
-        "hosts": [
-            {
-                "id": "h1",
-                "name": "生产网关",
-                "kind": "ssh",
-                "group_id": "g1",
-                "group_name": "生产",
-                "host": "10.0.1.5",
-                "port": 2222,
-                "username": "ops"
-            },
-            {
-                "id": "h1",
-                "name": "重复 ID 应被去重",
-                "kind": "ssh",
-                "host": "10.0.1.99"
-            },
-            {
-                "id": "h2",
-                "name": "无地址本地条目",
-                "kind": "local"
-            },
-            {
-                "id": "h3",
-                "name": "10.0.1.8",
-                "kind": "ssh",
-                "group_name": "测试",
-                "host": "10.0.1.8"
-            },
-            {
-                "id": "h4",
-                "name": "db-node",
-                "kind": "ssh",
-                "host": "10.0.2.8",
-                "port": 22
-            }
-        ]
-    });
+    let lan_devices = vec![
+        LanDevice {
+            ip: "192.168.1.56".into(),
+            mac: Some("AA:BB:CC:DD:EE:01".into()),
+            hostname: Some("router.local".into()),
+            latency_ms: Some(2),
+            open_ports: vec![80, 443],
+        },
+        LanDevice {
+            ip: "192.168.1.90".into(),
+            mac: None,
+            hostname: None,
+            latency_ms: Some(4),
+            open_ports: vec![22],
+        },
+    ];
 
-    let parsed = parse_saved_hosts(&payload);
-    assert_eq!(parsed.len(), 3);
-    assert_eq!(
-        parsed[0],
-        SavedHost {
-            id: "h1".into(),
-            name: "生产网关".into(),
-            host: "10.0.1.5".into(),
-            port: Some(2222),
-            group_name: Some("生产".into()),
-            username: Some("ops".into()),
-        }
-    );
-    assert_eq!(
-        format_saved_host_label(&parsed[0]),
-        "生产网关 · 10.0.1.5 [生产]"
-    );
-    // 名称与地址一致时不重复拼接
-    assert_eq!(format_saved_host_label(&parsed[1]), "10.0.1.8 [测试]");
-    // 无分组时不加方括号
-    assert_eq!(format_saved_host_label(&parsed[2]), "db-node · 10.0.2.8");
+    let mut recent = Vec::new();
+    record_recent_host(&mut recent, "example.com");
+    record_recent_host(&mut recent, "192.168.1.56"); // 与 LAN 设备重复应被去重
+    record_recent_host(&mut recent, "api.internal");
+    record_recent_host(&mut recent, "example.com"); // MRU 提前
+    assert_eq!(recent, vec!["example.com", "api.internal", "192.168.1.56"]);
 
-    let opts = saved_host_options(&parsed);
-    assert_eq!(opts.len(), 3);
-    assert_eq!(opts[0]["value"], "h1");
-    assert_eq!(opts[0]["label"], "生产网关 · 10.0.1.5 [生产]");
+    let opts_zh = build_recent_target_options(&lan_devices, &recent, Locale::Zh);
+    assert_eq!(opts_zh.len(), 4);
+    assert_eq!(opts_zh[0]["value"], "192.168.1.56");
+    assert_eq!(opts_zh[0]["label"], "192.168.1.56 · router.local [LAN]");
+    assert_eq!(opts_zh[1]["value"], "192.168.1.90");
+    assert_eq!(opts_zh[1]["label"], "192.168.1.90 [LAN]");
+    assert_eq!(opts_zh[2]["value"], "example.com");
+    assert_eq!(opts_zh[2]["label"], "example.com [最近]");
+    assert_eq!(opts_zh[3]["value"], "api.internal");
 
-    // 空对象/无效载荷静默降级为空
-    assert!(parse_saved_hosts(&json!({})).is_empty());
+    let opts_en = build_recent_target_options(&lan_devices, &recent, Locale::En);
+    assert_eq!(opts_en[2]["label"], "example.com [Recent]");
 
     // SSH 识别与命令构造
     assert!(is_ssh_port(22, None));

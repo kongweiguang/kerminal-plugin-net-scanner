@@ -3,9 +3,10 @@
   "data": {
     "error": null,
     "show_error": false,
-    "saved_host_options": [],
-    "ports_saved_host": "",
-    "diag_saved_host": "",
+    "has_recent_targets": false,
+    "recent_target_options": [],
+    "ports_recent_target": "",
+    "diag_recent_target": "",
 
     "ports_host": "127.0.0.1",
     "ports_preset": "common",
@@ -137,36 +138,13 @@
                     "gap": "md",
                     "children": [
                       {
-                        "type": "stack",
-                        "gap": "sm",
-                        "children": [
-                          {
-                            "type": "row",
-                            "appearance": "between",
-                            "gap": "sm",
-                            "children": [
-                              {
-                                "type": "text",
-                                "appearance": "label",
-                                "text": "%field.saved_host%"
-                              },
-                              {
-                                "type": "button",
-                                "action": "hosts-refresh",
-                                "label": "%action.refresh_hosts%",
-                                "icon": "refresh-cw",
-                                "variant": "ghost"
-                              }
-                            ]
-                          },
-                          {
-                            "type": "input",
-                            "bind": "ports_saved_host",
-                            "placeholder": "%placeholder.saved_host%",
-                            "select_options": "$saved_host_options",
-                            "on_change": "ports-pick-saved-host"
-                          }
-                        ]
+                        "type": "input",
+                        "bind": "ports_recent_target",
+                        "label": "%field.recent_target%",
+                        "placeholder": "%placeholder.recent_target%",
+                        "select_options": "$recent_target_options",
+                        "on_change": "ports-pick-recent-target",
+                        "visible": "$has_recent_targets"
                       },
                       {
                         "type": "input",
@@ -576,6 +554,13 @@
                           },
                           {
                             "type": "button",
+                            "action": "lan-send-to-diag",
+                            "label": "%action.send_to_diag%",
+                            "icon": "activity",
+                            "variant": "secondary"
+                          },
+                          {
+                            "type": "button",
                             "action": "lan-copy-ssh",
                             "label": "%action.copy_ssh%",
                             "icon": "terminal",
@@ -608,36 +593,13 @@
                     "gap": "md",
                     "children": [
                       {
-                        "type": "stack",
-                        "gap": "sm",
-                        "children": [
-                          {
-                            "type": "row",
-                            "appearance": "between",
-                            "gap": "sm",
-                            "children": [
-                              {
-                                "type": "text",
-                                "appearance": "label",
-                                "text": "%field.saved_host%"
-                              },
-                              {
-                                "type": "button",
-                                "action": "hosts-refresh",
-                                "label": "%action.refresh_hosts%",
-                                "icon": "refresh-cw",
-                                "variant": "ghost"
-                              }
-                            ]
-                          },
-                          {
-                            "type": "input",
-                            "bind": "diag_saved_host",
-                            "placeholder": "%placeholder.saved_host%",
-                            "select_options": "$saved_host_options",
-                            "on_change": "diag-pick-saved-host"
-                          }
-                        ]
+                        "type": "input",
+                        "bind": "diag_recent_target",
+                        "label": "%field.recent_target%",
+                        "placeholder": "%placeholder.recent_target%",
+                        "select_options": "$recent_target_options",
+                        "on_change": "diag-pick-recent-target",
+                        "visible": "$has_recent_targets"
                       },
                       {
                         "type": "input",

@@ -32,7 +32,6 @@
     "full-access",
     "clipboard.write",
     "shell.openExternal",
-    "hosts.list",
     "ui.notify"
   ],
   "contributes": {

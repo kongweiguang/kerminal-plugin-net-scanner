@@ -641,11 +641,11 @@ async fn diag_stop_cancels_running_diagnosis_cleanly() {
     assert!(server_task.await.unwrap().is_ok());
 }
 
-/// 端到端闭环测试：验证 `hosts.list` 自动同步与手动刷新、从已保存主机填入端口扫描/连接诊断、
-/// 局域网设备 -> 端口扫描与复制 SSH 命令、以及端口扫描开放 SSH 端口 -> 连接诊断与复制 SSH 命令。
+/// 端到端闭环测试：验证不越界调用 `hosts.list`、空状态隐藏「最近 / 已发现目标」下拉、
+/// 局域网设备与最近扫描自动汇总进可搜索下拉、以及三 Tab 之间完整联动（填入端口扫描、填入连接诊断、复制 SSH 命令）。
 #[tokio::test]
-async fn saved_hosts_and_cross_tab_closed_loop_flows() {
-    use kerminal_plugin_net_scanner::{lan::LanDevice, scanner::OpenPort};
+async fn recent_targets_and_cross_tab_closed_loop_flows() {
+    use kerminal_plugin_net_scanner::{l10n::Locale, lan::LanDevice, scanner::OpenPort};
 
     let (client_stream, server_stream) = tokio::io::duplex(256 * 1024);
     let (server_read, server_write) = tokio::io::split(server_stream);
@@ -673,129 +673,24 @@ async fn saved_hosts_and_cross_tab_closed_loop_flows() {
         .send_frame(&json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }))
         .await;
 
-    let sample_hosts = json!({
-        "hosts": [
-            {
-                "id": "prod-gw",
-                "name": "生产网关",
-                "kind": "ssh",
-                "group_id": "g-prod",
-                "group_name": "生产",
-                "host": "10.0.1.5",
-                "port": 2222,
-                "username": "ops"
-            },
-            {
-                "id": "web-edge",
-                "name": "边缘站点",
-                "kind": "web",
-                "host": "edge.example.com"
-            },
-            {
-                "id": "local-shell",
-                "name": "本地终端",
-                "kind": "local"
-            }
-        ]
-    });
-
-    // 1. view.open 不阻塞，随后异步拉取 hosts.list 并推送 saved_host_options
-    let id = format!("h:{}", client.next_id);
-    client.next_id += 1;
-    client
-        .send_frame(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "view.open",
-            "params": {
+    // 1. 首次 view.open 无历史记录时隐藏下拉，且绝不调用 hosts.list
+    let (open_resp, _, host_reqs) = client
+        .call_with_intercept(
+            "view.open",
+            json!({
                 "view": VIEW_ID,
                 "instance": "inst-loop",
                 "scope": { "kind": "window" }
-            }
-        }))
-        .await;
-
-    let mut got_open = false;
-    let mut got_hosts_patch = Value::Null;
-    for _ in 0..10 {
-        let msg = tokio::time::timeout(std::time::Duration::from_secs(2), client.read_frame())
-            .await
-            .expect("timed out waiting for open + hosts.list");
-        if msg.get("id").and_then(Value::as_str) == Some(id.as_str()) {
-            got_open = true;
-        } else if msg.get("method").and_then(Value::as_str) == Some("hosts.list")
-            && let Some(req_id) = msg.get("id").and_then(Value::as_str)
-        {
-            client
-                .send_frame(&json!({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": sample_hosts,
-                }))
-                .await;
-        } else if msg.get("method").and_then(Value::as_str) == Some("view.update")
-            && msg["params"]["patch"].get("saved_host_options").is_some()
-        {
-            got_hosts_patch = msg["params"]["patch"].clone();
-        }
-        if got_open && !got_hosts_patch.is_null() {
-            break;
-        }
-    }
-    assert!(got_open);
-    let opts = got_hosts_patch["saved_host_options"]
-        .as_array()
-        .expect("saved_host_options array");
-    assert_eq!(opts.len(), 2);
-    assert_eq!(opts[0]["label"], "生产网关 · 10.0.1.5 [生产]");
-    assert_eq!(opts[0]["value"], "prod-gw");
-
-    // 2. Tab 1 选择已保存主机自动填入 ports_host
-    let (pick_ports_resp, _, _) = client
-        .call_with_intercept(
-            "view.action",
-            json!({
-                "instance": "inst-loop",
-                "action": "ports-pick-saved-host",
-                "data": { "ports_saved_host": "prod-gw" }
             }),
         )
         .await;
-    assert_eq!(pick_ports_resp["result"]["patch"]["ports_host"], "10.0.1.5");
-
-    // 3. Tab 3 选择已保存主机自动填入 diag_target / diag_port / diag_check_tls
-    let (pick_diag_ssh, _, _) = client
-        .call_with_intercept(
-            "view.action",
-            json!({
-                "instance": "inst-loop",
-                "action": "diag-pick-saved-host",
-                "data": { "diag_saved_host": "prod-gw" }
-            }),
-        )
-        .await;
-    assert_eq!(pick_diag_ssh["result"]["patch"]["diag_target"], "10.0.1.5");
-    assert_eq!(pick_diag_ssh["result"]["patch"]["diag_port"], "2222");
-    assert_eq!(pick_diag_ssh["result"]["patch"]["diag_check_tls"], false);
-
-    let (pick_diag_web, _, _) = client
-        .call_with_intercept(
-            "view.action",
-            json!({
-                "instance": "inst-loop",
-                "action": "diag-pick-saved-host",
-                "data": { "diag_saved_host": "web-edge" }
-            }),
-        )
-        .await;
-    assert_eq!(
-        pick_diag_web["result"]["patch"]["diag_target"],
-        "edge.example.com"
+    assert_eq!(open_resp["result"]["data"]["has_recent_targets"], false);
+    assert!(
+        !host_reqs.iter().any(|r| r["method"] == "hosts.list"),
+        "must never call hosts.list"
     );
-    assert_eq!(pick_diag_web["result"]["patch"]["diag_port"], "");
-    assert_eq!(pick_diag_web["result"]["patch"]["diag_check_tls"], true);
 
-    // 4. Tab 2 局域网设备 -> 填入端口扫描 & 复制 SSH 命令
+    // 2. 模拟局域网发现已找到一台设备 + 历史已扫描一台目标，重开视图验证下拉汇总与可见性
     {
         let mut lan = controller.lan.lock().await;
         lan.devices = vec![LanDevice {
@@ -803,9 +698,64 @@ async fn saved_hosts_and_cross_tab_closed_loop_flows() {
             mac: Some("AA:BB:CC:DD:EE:FF".into()),
             hostname: Some("devbox".into()),
             latency_ms: Some(2),
-            open_ports: vec![22, 80],
+            open_ports: vec![22, 443],
         }];
     }
+    let _ = controller
+        .record_recent_target("edge.example.com", Locale::En)
+        .await;
+
+    let (reopen_resp, _, _) = client
+        .call_with_intercept(
+            "view.open",
+            json!({
+                "view": VIEW_ID,
+                "instance": "inst-loop",
+                "scope": { "kind": "window" }
+            }),
+        )
+        .await;
+    assert_eq!(reopen_resp["result"]["data"]["has_recent_targets"], true);
+    let opts = reopen_resp["result"]["data"]["recent_target_options"]
+        .as_array()
+        .expect("recent_target_options array");
+    assert_eq!(opts.len(), 2);
+    assert_eq!(opts[0]["value"], "192.168.1.55");
+    assert_eq!(opts[1]["value"], "edge.example.com");
+
+    // 3. Tab 1 与 Tab 3 通过「最近 / 已发现目标」下拉一键填入目标
+    let (pick_ports_resp, _, _) = client
+        .call_with_intercept(
+            "view.action",
+            json!({
+                "instance": "inst-loop",
+                "action": "ports-pick-recent-target",
+                "data": { "ports_recent_target": "192.168.1.55" }
+            }),
+        )
+        .await;
+    assert_eq!(
+        pick_ports_resp["result"]["patch"]["ports_host"],
+        "192.168.1.55"
+    );
+
+    let (pick_diag_resp, _, _) = client
+        .call_with_intercept(
+            "view.action",
+            json!({
+                "instance": "inst-loop",
+                "action": "diag-pick-recent-target",
+                "data": { "diag_recent_target": "edge.example.com" }
+            }),
+        )
+        .await;
+    assert_eq!(
+        pick_diag_resp["result"]["patch"]["diag_target"],
+        "edge.example.com"
+    );
+    assert_eq!(pick_diag_resp["result"]["patch"]["diag_port"], "");
+
+    // 4. Tab 2 局域网设备 -> 填入端口扫描 / 填入连接诊断 / 复制 SSH 命令
     let (lan_sel, _, _) = client
         .call_with_intercept(
             "view.action",
@@ -833,6 +783,24 @@ async fn saved_hosts_and_cross_tab_closed_loop_flows() {
         lan_to_ports["result"]["patch"]["ports_host"],
         "192.168.1.55"
     );
+    assert!(host_reqs.iter().any(|r| r["method"] == "ui.notify"));
+
+    let (lan_to_diag, _, host_reqs) = client
+        .call_with_intercept(
+            "view.action",
+            json!({
+                "instance": "inst-loop",
+                "action": "lan-send-to-diag",
+                "data": {}
+            }),
+        )
+        .await;
+    assert_eq!(
+        lan_to_diag["result"]["patch"]["diag_target"],
+        "192.168.1.55"
+    );
+    assert_eq!(lan_to_diag["result"]["patch"]["diag_port"], "443");
+    assert_eq!(lan_to_diag["result"]["patch"]["diag_check_tls"], true);
     assert!(host_reqs.iter().any(|r| r["method"] == "ui.notify"));
 
     let (_lan_ssh, _, host_reqs) = client

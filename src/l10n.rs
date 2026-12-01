@@ -42,6 +42,7 @@ impl Locale {
 pub enum Key {
     GroupOpenTcp,
     GroupLanDevice,
+    RecentTargetTag,
     CustomSubnetOption,
     PortsSummaryScanning,
     PortsSummaryDone,
@@ -63,7 +64,6 @@ pub enum Key {
     NotifySentToPorts,
     NotifySentToDiag,
     NotifyCopiedSsh,
-    NotifyHostsRefreshed,
     ErrInvalidHost,
     ErrInvalidPortSpec,
     ErrTooManyPorts,
@@ -87,6 +87,7 @@ impl Key {
         match self {
             Self::GroupOpenTcp => ("OPEN · TCP", "OPEN · TCP"),
             Self::GroupLanDevice => ("LAN", "LAN"),
+            Self::RecentTargetTag => ("最近", "Recent"),
             Self::CustomSubnetOption => ("自定义私网 CIDR…", "Custom private CIDR…"),
             Self::PortsSummaryScanning => (
                 "正在扫描 {host}：{done}/{total} 端口，已发现 {open} 个开放",
@@ -141,10 +142,6 @@ impl Key {
                 "Filled {endpoint} into Connection & TLS; switch tabs to diagnose",
             ),
             Self::NotifyCopiedSsh => ("已复制 SSH 命令：{cmd}", "Copied SSH command: {cmd}"),
-            Self::NotifyHostsRefreshed => (
-                "已同步 {count} 台已保存主机",
-                "Synced {count} saved host(s)",
-            ),
             Self::ErrInvalidHost => (
                 "请输入有效的目标主机名或 IP 地址",
                 "Enter a valid target hostname or IP address",
@@ -213,6 +210,7 @@ mod tests {
         let keys = [
             Key::GroupOpenTcp,
             Key::GroupLanDevice,
+            Key::RecentTargetTag,
             Key::CustomSubnetOption,
             Key::PortsSummaryScanning,
             Key::PortsSummaryDone,
@@ -234,7 +232,6 @@ mod tests {
             Key::NotifySentToPorts,
             Key::NotifySentToDiag,
             Key::NotifyCopiedSsh,
-            Key::NotifyHostsRefreshed,
             Key::ErrInvalidHost,
             Key::ErrInvalidPortSpec,
             Key::ErrTooManyPorts,

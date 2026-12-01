@@ -15,9 +15,9 @@ use crate::{
         with_cleared_error,
     },
     error::AppError,
-    hosts::{build_ssh_command, is_ssh_port, parse_saved_hosts},
     l10n::{Key, Locale},
     port_spec::{format_endpoint, safe_browser_url},
+    targets::{build_ssh_command, is_ssh_port},
 };
 
 /// 视图实例注册表，支持多窗口同时打开面板并共享实时扫描进度。
@@ -113,24 +113,6 @@ impl ViewRegistry {
         }
 
         let data = self.controller.full_view_data(Locale::detect()).await;
-
-        // 异步拉取 Kerminal 已保存主机列表：不阻断面板打开，失败时静默降级为空列表。
-        let fetch_ctx = context.clone();
-        let fetch_ctrl = Arc::clone(&self.controller);
-        tokio::spawn(async move {
-            let fetch_cancel = CancellationToken::new();
-            let res = tokio::time::timeout(
-                Duration::from_secs(2),
-                fetch_ctx.request("hosts.list", json!({}), fetch_cancel.clone()),
-            )
-            .await;
-            if let Ok(Ok(value)) = res {
-                let hosts = parse_saved_hosts(&value);
-                let patch = fetch_ctrl.set_saved_hosts(hosts).await;
-                fetch_ctrl.emit_patch(patch).await;
-            }
-        });
-
         Ok(json!({ "data": data }))
     }
 
@@ -222,44 +204,19 @@ impl ViewRegistry {
         cancel: CancellationToken,
     ) -> std::result::Result<(Value, bool), ActionError> {
         match action {
-            // ---------- 公共：Kerminal 已保存主机 ----------
-            "hosts-refresh" => {
-                let hosts = match tokio::time::timeout(
-                    Duration::from_secs(2),
-                    context.request("hosts.list", json!({}), cancel.clone()),
-                )
-                .await
-                {
-                    Ok(Ok(value)) => parse_saved_hosts(&value),
-                    _ => Vec::new(),
-                };
-                let count = hosts.len();
-                let patch = with_cleared_error(self.controller.set_saved_hosts(hosts).await);
-                let msg = locale
-                    .text(Key::NotifyHostsRefreshed)
-                    .replace("{count}", &count.to_string());
-                notify_success(context, &msg, cancel).await;
-                Ok((patch, true))
-            }
-
             // ---------- Tab 1: 端口扫描 ----------
-            "ports-pick-saved-host" => {
-                let id = payload
-                    .get("ports_saved_host")
+            "ports-pick-recent-target" => {
+                let target = payload
+                    .get("ports_recent_target")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or(ActionError::App(AppError::ItemNotFound))?;
-                let host = self
-                    .controller
-                    .find_saved_host(id)
-                    .await
-                    .ok_or(ActionError::App(AppError::ItemNotFound))?;
                 let mut ports = self.controller.ports.lock().await;
-                ports.saved_host_id = host.id.clone();
-                ports.host = host.host.clone();
+                ports.recent_target = target.to_owned();
+                ports.host = target.to_owned();
                 let patch = with_cleared_error(json!({
-                    "ports_saved_host": ports.saved_host_id,
+                    "ports_recent_target": ports.recent_target,
                     "ports_host": ports.host,
                 }));
                 Ok((patch, false))
@@ -378,12 +335,12 @@ impl ViewRegistry {
                 let check_tls = matches!(port, 443 | 8443);
                 let patch = {
                     let mut diag = self.controller.diag.lock().await;
-                    diag.saved_host_id.clear();
+                    diag.recent_target = host.clone();
                     diag.target = host.clone();
                     diag.port_text = port.to_string();
                     diag.check_tls = check_tls;
                     with_cleared_error(json!({
-                        "diag_saved_host": "",
+                        "diag_recent_target": diag.recent_target,
                         "diag_target": diag.target,
                         "diag_port": diag.port_text,
                         "diag_check_tls": diag.check_tls,
@@ -489,14 +446,56 @@ impl ViewRegistry {
                 };
                 let patch = {
                     let mut ports = self.controller.ports.lock().await;
-                    ports.saved_host_id.clear();
+                    ports.recent_target = ip.clone();
                     ports.host = ip.clone();
                     with_cleared_error(json!({
-                        "ports_saved_host": "",
+                        "ports_recent_target": ports.recent_target,
                         "ports_host": ports.host,
                     }))
                 };
                 let msg = locale.text(Key::NotifySentToPorts).replace("{ip}", &ip);
+                notify_success(context, &msg, cancel).await;
+                Ok((patch, true))
+            }
+            "lan-send-to-diag" => {
+                let device = {
+                    let lan = self.controller.lan.lock().await;
+                    lan.selected_ip
+                        .as_deref()
+                        .and_then(|sel| lan.devices.iter().find(|d| d.ip == sel))
+                        .cloned()
+                        .ok_or(ActionError::App(AppError::ItemNotFound))?
+                };
+                // 优先选择 HTTPS 端口并开启证书检查，其次选用首个探测到的开放端口，否则留空走默认诊断。
+                let preferred_port = if device.open_ports.contains(&443) {
+                    Some(443u16)
+                } else if device.open_ports.contains(&8443) {
+                    Some(8443u16)
+                } else {
+                    device.open_ports.first().copied()
+                };
+                let check_tls = matches!(preferred_port, Some(443 | 8443));
+                let port_text = preferred_port.map(|p| p.to_string()).unwrap_or_default();
+                let patch = {
+                    let mut diag = self.controller.diag.lock().await;
+                    diag.recent_target = device.ip.clone();
+                    diag.target = device.ip.clone();
+                    diag.port_text = port_text;
+                    diag.check_tls = check_tls;
+                    with_cleared_error(json!({
+                        "diag_recent_target": diag.recent_target,
+                        "diag_target": diag.target,
+                        "diag_port": diag.port_text,
+                        "diag_check_tls": diag.check_tls,
+                    }))
+                };
+                let endpoint = match preferred_port {
+                    Some(p) => format_endpoint(&device.ip, p),
+                    None => device.ip.clone(),
+                };
+                let msg = locale
+                    .text(Key::NotifySentToDiag)
+                    .replace("{endpoint}", &endpoint);
                 notify_success(context, &msg, cancel).await;
                 Ok((patch, true))
             }
@@ -535,30 +534,21 @@ impl ViewRegistry {
             }
 
             // ---------- Tab 3: 连接与证书 ----------
-            "diag-pick-saved-host" => {
-                let id = payload
-                    .get("diag_saved_host")
+            "diag-pick-recent-target" => {
+                let target = payload
+                    .get("diag_recent_target")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or(ActionError::App(AppError::ItemNotFound))?;
-                let host = self
-                    .controller
-                    .find_saved_host(id)
-                    .await
-                    .ok_or(ActionError::App(AppError::ItemNotFound))?;
-                let port_text = host.port.map(|p| p.to_string()).unwrap_or_default();
-                let check_tls = matches!(host.port, None | Some(443 | 8443));
                 let mut diag = self.controller.diag.lock().await;
-                diag.saved_host_id = host.id.clone();
-                diag.target = host.host.clone();
-                diag.port_text = port_text;
-                diag.check_tls = check_tls;
+                diag.recent_target = target.to_owned();
+                diag.target = target.to_owned();
+                diag.port_text.clear();
                 let patch = with_cleared_error(json!({
-                    "diag_saved_host": diag.saved_host_id,
+                    "diag_recent_target": diag.recent_target,
                     "diag_target": diag.target,
-                    "diag_port": diag.port_text,
-                    "diag_check_tls": diag.check_tls,
+                    "diag_port": "",
                 }));
                 Ok((patch, false))
             }
