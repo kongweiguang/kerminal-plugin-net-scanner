@@ -9,7 +9,7 @@
     "zh-CN": "集 TCP 端口扫描与 Banner 探测、局域网设备发现与 ARP 解析、以及 DNS/RTT/TLS 证书诊断于一体的网络工具。",
     "en": "Fast TCP port scanner with banner probing, private LAN device discovery with ARP lookup, and DNS/RTT/TLS certificate diagnostics."
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "api": ">=1.1.0 <2.0.0",
   "publisher": "kongweiguang",
   "license": "GPL-3.0-or-later",
