@@ -5,8 +5,8 @@ use std::time::Duration;
 
 /// 插件唯一标识，与 `kerminal-plugin.json` 的 `id` 严格一致。
 pub const PLUGIN_ID: &str = "kongweiguang.net-scanner";
-/// 插件版本号，与 `kerminal-plugin.json` 的 `version` 严格一致。
-pub const PLUGIN_VERSION: &str = "0.1.0";
+/// 插件版本号，从 `Cargo.toml` 同步读取并与 `kerminal-plugin.json` 的 `version` 保持一致。
+pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// 声明式原生面板视图标识。
 pub const VIEW_ID: &str = "net.scanner.panel";
 /// 视图持久化快照格式版本号。
